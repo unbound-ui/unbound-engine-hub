@@ -3,10 +3,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use unbound_abi::{Dim, Edges, Position, RawNodeDesc};
+use unbound_abi::{Dim, RawNodeDesc};
 use unbound_app::i18n::Locale;
 use unbound_app::{AppContext, ViewBuilder};
-use unbound_math::{Color, Rect};
+use unbound_math::Color;
 use unbound_platform::WindowBackdropMaterial;
 use unbound_settings::{
     BackdropPreference, NoopSettingsHooks, PROMPT_ACTION_WINDOW_CLOSE_EXIT,
@@ -190,8 +190,8 @@ impl LauncherSettingsHost {
             .with_system_transparency(system_transparency_enabled)
     }
 
-    /// 在指定内容矩形内声明式渲染完整框架设置页面。
-    pub fn render_into(&mut self, view: &mut ViewBuilder<'_>, content_rect: Rect) {
+    /// 在当前弹性内容容器内声明式渲染完整框架设置页面。
+    pub fn render_into(&mut self, view: &mut ViewBuilder<'_>) {
         let config = Self::build_view_config(
             self.locale,
             self.system_dark,
@@ -202,15 +202,11 @@ impl LauncherSettingsHost {
 
         let mut host_desc = RawNodeDesc::container()
             .row()
-            .width(Dim::px(content_rect.size.x.max(0.0)))
-            .height(Dim::px(content_rect.size.y.max(0.0)));
-        host_desc.position = Position::Absolute as u8;
-        host_desc.inset = Edges {
-            left: content_rect.origin.x,
-            top: content_rect.origin.y,
-            right: 0.0,
-            bottom: 0.0,
-        };
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0));
+        host_desc.flex_grow = 1.0;
+        host_desc.min_width = Dim::px(0.0);
+        host_desc.min_height = Dim::px(0.0);
 
         let (store, view_state, registry) = self.controller.parts_mut();
         view.container(SETTINGS_VIEW_HOST_KEY, host_desc, |host| {

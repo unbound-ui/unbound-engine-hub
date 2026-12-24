@@ -8,10 +8,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use unbound_abi::{Dim, Edges, Position, RawNodeDesc};
+use unbound_abi::{Align, Dim, Edges, RawNodeDesc};
 use unbound_app::window_runner::WindowedRunner;
 use unbound_app::{
-    AppContext, AppEvent, Application, DirtyFlags, EventOutcome, ViewBuilder, WindowCommand,
+    AppContext, AppEvent, Application, DirtyFlags, EventOutcome, ScrollViewConfig, SectionDensity,
+    ViewBuilder, WindowCommand,
 };
 use unbound_icons::FluentIcon;
 use unbound_math::Rect;
@@ -23,11 +24,11 @@ use unbound_platform::{
 use unbound_theme::Token;
 use unbound_updater::UpdateCheckSummary;
 use unbound_widgets::{
-    AlertDesc, BadgeDesc, ButtonDesc, ButtonSize, ButtonVariant, NAVIGATION_VIEW_SETTINGS_ID,
-    NavigationViewBackButtonVisible, NavigationViewDesc, NavigationViewItem,
-    NavigationViewItemHeader, NavigationViewMenuItem, NavigationViewPaneDisplayMode,
-    NavigationViewState, ProgressDesc, RichTextLineDesc, Severity, TitleBarBackdropMode,
-    TitleBarDesc,
+    AlertDesc, BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant,
+    NAVIGATION_VIEW_SETTINGS_ID, NavigationViewBackButtonVisible, NavigationViewDesc,
+    NavigationViewItem, NavigationViewItemHeader, NavigationViewMenuItem,
+    NavigationViewPaneDisplayMode, NavigationViewState, ProgressDesc, RichTextLineDesc, Severity,
+    TitleBarBackdropMode, TitleBarDesc,
 };
 
 use crate::config::{LauncherConfig, ResolvedGameConfig};
@@ -49,6 +50,8 @@ const MIN_WINDOW_WIDTH: u32 = 800;
 const MIN_WINDOW_HEIGHT: u32 = 540;
 const TITLE_BAR_HEIGHT: f32 = 38.0;
 const NAV_PANE_WIDTH: f32 = 248.0;
+const CONTENT_MAX_WIDTH: f32 = 960.0;
+const PRIMARY_CTA_MIN_WIDTH: f32 = 148.0;
 
 const EVT_DRAIN: u64 = 1;
 const EVT_TRAY: u64 = 2;
@@ -58,14 +61,14 @@ const NAV_GAME_BASE: u64 = 1_000;
 const NAV_UPDATES_ID: u64 = 9_000;
 
 mod keys {
-    pub const TITLE_BAR_HOST: u64 = 10;
+    pub const ROOT_COLUMN: u64 = 1;
+    pub const BODY_ROW: u64 = 2;
     pub const NAV_VIEW: u64 = 20;
+    pub const CONTENT_PANE: u64 = 25;
+    pub const CONTENT_SCROLL: u64 = 26;
     pub const CONTENT_HOST: u64 = 30;
-    pub const HEADER_ROW: u64 = 31;
-    pub const TITLE_TEXT: u64 = 32;
+    pub const PAGE_HEADER: u64 = 31;
     pub const STATUS_BADGE: u64 = 33;
-    pub const SUBTITLE_TEXT: u64 = 34;
-    pub const PATH_TEXT: u64 = 35;
     pub const ACTION_ROW: u64 = 40;
     pub const BTN_PRIMARY: u64 = 41;
     pub const BTN_SECONDARY: u64 = 42;
@@ -73,19 +76,36 @@ mod keys {
     pub const BTN_VERIFY: u64 = 51;
     pub const BTN_OPEN_FOLDER: u64 = 52;
     pub const BTN_UNINSTALL: u64 = 53;
+    pub const SECTION_STACK: u64 = 55;
+    pub const SEC_OVERVIEW: u64 = 56;
+    pub const SEC_NOTES: u64 = 57;
+    pub const SEC_HUB_STATUS: u64 = 58;
+    pub const SEC_MANAGED_APPS: u64 = 59;
     pub const PROGRESS_PANEL: u64 = 60;
     pub const PROGRESS_STATUS: u64 = 61;
     pub const PROGRESS_DETAIL: u64 = 62;
     pub const PROGRESS_BAR: u64 = 63;
+    pub const META_CARD: u64 = 64;
+    pub const META_VERSION_ROW: u64 = 65;
+    pub const META_VERSION_LABEL: u64 = 66;
+    pub const META_VERSION_VALUE: u64 = 67;
+    pub const META_PATH_ROW: u64 = 68;
+    pub const META_PATH_LABEL: u64 = 69;
+    pub const META_PATH_VALUE: u64 = 71;
     pub const ALERT_BOX: u64 = 70;
     pub const NOTES_CARD: u64 = 80;
-    pub const NOTES_HEADER: u64 = 81;
     pub const NOTES_LINE_BASE: u64 = 8_000;
     pub const LAUNCHER_VERSION_TEXT: u64 = 90;
     pub const LAUNCHER_POLL_TEXT: u64 = 91;
     pub const LAUNCHER_STATUS_TEXT: u64 = 92;
     pub const BTN_CHECK_ALL: u64 = 93;
     pub const BTN_UPDATE_LAUNCHER: u64 = 94;
+    pub const MANAGED_APPS_CARD: u64 = 95;
+    pub const MANAGED_APP_ROW_BASE: u64 = 9_000;
+    pub const MANAGED_APP_NAME_BASE: u64 = 9_200;
+    pub const MANAGED_APP_STATUS_BASE: u64 = 9_400;
+    pub const EMPTY_STATE_CARD: u64 = 98;
+    pub const EMPTY_STATE_TEXT: u64 = 99;
 }
 
 /// 独立启动器主窗口运行选项。
@@ -543,13 +563,16 @@ struct StandaloneLauncherApp {
     running_child: Arc<Mutex<Option<(usize, Child)>>>,
     shutdown_flag: Arc<AtomicBool>,
     poll_interval: Option<Duration>,
-    last_content_rect: Rect,
 }
 
 impl StandaloneLauncherApp {
     fn new(options: LauncherWindowOptions) -> Self {
         let system_dark = system_prefers_dark_mode().unwrap_or(false);
         let settings = LauncherSettingsHost::load_default(system_dark);
+        Self::with_settings(options, settings)
+    }
+
+    fn with_settings(options: LauncherWindowOptions, settings: LauncherSettingsHost) -> Self {
         let poll_interval = if options.offline || options.config.ui.poll_interval_minutes == 0 {
             None
         } else {
@@ -565,12 +588,6 @@ impl StandaloneLauncherApp {
             running_child: Arc::new(Mutex::new(None)),
             shutdown_flag: Arc::new(AtomicBool::new(false)),
             poll_interval,
-            last_content_rect: Rect::new(
-                NAV_PANE_WIDTH,
-                TITLE_BAR_HEIGHT,
-                (WINDOW_WIDTH as f32) - NAV_PANE_WIDTH,
-                (WINDOW_HEIGHT as f32) - TITLE_BAR_HEIGHT,
-            ),
         }
     }
 
@@ -613,8 +630,8 @@ impl StandaloneLauncherApp {
 
         let nav_rect = Rect::new(
             0.0,
-            TITLE_BAR_HEIGHT,
-            state.window_width.max(320.0),
+            0.0,
+            NAV_PANE_WIDTH,
             (state.window_height - TITLE_BAR_HEIGHT).max(200.0),
         );
         let mut desc = NavigationViewDesc::new(nav_rect, menu_items).with_allow_reorder(false);
@@ -1274,95 +1291,142 @@ fn fluent_card(gap: f32, padding: f32) -> RawNodeDesc {
     card
 }
 
+fn render_scrollable_page(view: &mut ViewBuilder<'_>, build: impl FnOnce(&mut ViewBuilder<'_>)) {
+    let mut scroll_desc = RawNodeDesc::container()
+        .column()
+        .width(Dim::percent(100.0))
+        .height(Dim::percent(100.0));
+    scroll_desc.flex_grow = 1.0;
+    scroll_desc.min_width = Dim::px(0.0);
+    scroll_desc.min_height = Dim::px(0.0);
+
+    view.scroll_view(
+        keys::CONTENT_SCROLL,
+        ScrollViewConfig::vertical().layout(scroll_desc),
+        |sv| {
+            let mut inner = RawNodeDesc::container()
+                .column()
+                .gap(20.0)
+                .padding(Edges::ltrb(36.0, 24.0, 36.0, 36.0))
+                .width(Dim::percent(100.0));
+            inner.max_width = Dim::px(CONTENT_MAX_WIDTH);
+            inner.min_width = Dim::px(0.0);
+            inner.flex_shrink = 0.0;
+            sv.container(keys::CONTENT_HOST, inner, build);
+        },
+    );
+}
+
+fn render_meta_row(
+    ui: &mut ViewBuilder<'_>,
+    row_key: u64,
+    label_key: u64,
+    value_key: u64,
+    label: &str,
+    value: &str,
+) {
+    let mut row_desc = RawNodeDesc::container()
+        .row()
+        .width(Dim::percent(100.0))
+        .align(Align::Center)
+        .gap(16.0);
+    row_desc.min_width = Dim::px(0.0);
+    ui.container(row_key, row_desc, |rv| {
+        let mut label_layout = RawNodeDesc::container().width(Dim::px(112.0));
+        label_layout.flex_shrink = 0.0;
+        rv.container(label_key.wrapping_add(0x10_0000), label_layout, |lc| {
+            draw_text(lc, label_key, label, 12.0, 400, Token::TEXT_SECONDARY);
+        });
+
+        let mut val_layout = RawNodeDesc::container();
+        val_layout.flex_grow = 1.0;
+        val_layout.min_width = Dim::px(0.0);
+        rv.container(value_key.wrapping_add(0x10_0000), val_layout, |vc| {
+            draw_text(vc, value_key, value, 13.0, 400, Token::TEXT_PRIMARY);
+        });
+    });
+}
+
 fn render_game_detail_page(
     view: &mut ViewBuilder<'_>,
-    content_rect: Rect,
     game: &GameRuntimeState,
     is_running: bool,
     zh: bool,
 ) {
-    let mut host_desc = RawNodeDesc::container()
-        .column()
-        .gap(20.0)
-        .padding(Edges::all(32.0))
-        .width(Dim::px(content_rect.size.x.max(0.0)))
-        .height(Dim::px(content_rect.size.y.max(0.0)));
-    host_desc.position = Position::Absolute as u8;
-    host_desc.inset = Edges {
-        left: content_rect.origin.x,
-        top: content_rect.origin.y,
-        right: 0.0,
-        bottom: 0.0,
-    };
-
-    let badge_label = if is_running {
-        if zh {
-            "运行中".to_owned()
-        } else {
-            "Running".to_owned()
-        }
+    let (badge_label, badge_variant) = if is_running {
+        (
+            if zh {
+                "运行中".to_owned()
+            } else {
+                "Running".to_owned()
+            },
+            BadgeVariant::Success,
+        )
     } else if game.busy {
-        if zh {
-            "处理中".to_owned()
-        } else {
-            "Updating".to_owned()
-        }
+        (
+            if zh {
+                "处理中".to_owned()
+            } else {
+                "Working".to_owned()
+            },
+            BadgeVariant::Primary,
+        )
     } else if let Some(req_ver) = game.requires_launcher_update() {
-        if zh {
-            format!("需 Hub v{req_ver}")
-        } else {
-            format!("Needs Hub v{req_ver}")
-        }
+        (
+            if zh {
+                format!("需 Hub v{req_ver}")
+            } else {
+                format!("Needs Hub v{req_ver}")
+            },
+            BadgeVariant::Warning,
+        )
     } else if let Some(FastCheckOutcome::GameUpdateAvailable { summary, .. }) = &game.check_outcome
     {
-        if game.is_installed() {
-            if zh {
-                format!("可更新 v{}", summary.target_version)
+        (
+            if game.is_installed() {
+                if zh {
+                    format!("可更新 v{}", summary.target_version)
+                } else {
+                    format!("Update v{}", summary.target_version)
+                }
+            } else if zh {
+                format!("v{} 可安装", summary.target_version)
             } else {
-                format!("Update v{}", summary.target_version)
-            }
-        } else if zh {
-            format!("v{} 可安装", summary.target_version)
-        } else {
-            format!("v{} Available", summary.target_version)
-        }
+                format!("v{} available", summary.target_version)
+            },
+            BadgeVariant::Primary,
+        )
     } else {
         match &game.install_state {
-            GameInstallState::NotInstalled => {
+            GameInstallState::NotInstalled => (
                 if zh {
                     "未安装".to_owned()
                 } else {
-                    "Not Installed".to_owned()
-                }
+                    "Not installed".to_owned()
+                },
+                BadgeVariant::Neutral,
+            ),
+            GameInstallState::Installed { version } => {
+                (format!("v{version}"), BadgeVariant::Neutral)
             }
-            GameInstallState::Installed { version } => format!("v{version}"),
         }
     };
 
-    view.container(keys::CONTENT_HOST, host_desc, |v| {
-        v.row_between(keys::HEADER_ROW, |hv| {
-            draw_text(
-                hv,
-                keys::TITLE_TEXT,
-                &game.config.name,
-                28.0,
-                600,
-                Token::TEXT_PRIMARY,
-            );
-            hv.badge(keys::STATUS_BADGE, BadgeDesc::tag(badge_label));
-        });
+    render_scrollable_page(view, |v| {
+        v.page_header(
+            keys::PAGE_HEADER,
+            &game.config.name,
+            &game.config.description,
+            &[],
+            |actions| {
+                actions.badge(
+                    keys::STATUS_BADGE,
+                    BadgeDesc::tag(badge_label).variant(badge_variant),
+                );
+            },
+        );
 
-        if !game.config.description.is_empty() {
-            draw_text(
-                v,
-                keys::SUBTITLE_TEXT,
-                &game.config.description,
-                14.0,
-                400,
-                Token::TEXT_SECONDARY,
-            );
-        }
-
+        // 主操作行：单一强调色主 CTA 锁定最小宽度（加载态零布局漂移）+ 同级次要动作。
         v.row_center(keys::ACTION_ROW, 10.0, |av| {
             let primary_label = if is_running {
                 if zh { "运行中…" } else { "Running..." }
@@ -1390,7 +1454,10 @@ fn render_game_detail_page(
             if is_running || game.busy {
                 primary_btn.loading = true;
             }
-            av.button(keys::BTN_PRIMARY, primary_btn);
+            let mut primary_layout = RawNodeDesc::container();
+            primary_layout.min_width = Dim::px(PRIMARY_CTA_MIN_WIDTH);
+            primary_layout.flex_shrink = 0.0;
+            av.add_with_layout(keys::BTN_PRIMARY, primary_layout, primary_btn);
 
             if game.is_installed()
                 && !is_running
@@ -1400,7 +1467,7 @@ fn render_game_detail_page(
                 let sec_label = if zh {
                     "直接启动当前版本"
                 } else {
-                    "Launch Current"
+                    "Launch current"
                 };
                 av.button(
                     keys::BTN_SECONDARY,
@@ -1412,14 +1479,15 @@ fn render_game_detail_page(
                 let sec_label = if zh {
                     "检查更新"
                 } else {
-                    "Check for Updates"
+                    "Check for updates"
                 };
-                av.button(
-                    keys::BTN_SECONDARY,
-                    ButtonDesc::new(Rect::ZERO, sec_label)
-                        .with_variant(ButtonVariant::Secondary)
-                        .with_size(ButtonSize::Lg),
-                );
+                let mut sec_btn = ButtonDesc::new(Rect::ZERO, sec_label)
+                    .with_variant(ButtonVariant::Secondary)
+                    .with_size(ButtonSize::Lg);
+                if game.checking {
+                    sec_btn.loading = true;
+                }
+                av.button(keys::BTN_SECONDARY, sec_btn);
             }
         });
 
@@ -1432,7 +1500,7 @@ fn render_game_detail_page(
                         if zh {
                             "校验与修复"
                         } else {
-                            "Verify & Repair"
+                            "Verify & repair"
                         },
                     )
                     .with_variant(ButtonVariant::Subtle)
@@ -1440,7 +1508,7 @@ fn render_game_detail_page(
                 );
                 tv.button(
                     keys::BTN_OPEN_FOLDER,
-                    ButtonDesc::new(Rect::ZERO, if zh { "打开目录" } else { "Open Folder" })
+                    ButtonDesc::new(Rect::ZERO, if zh { "打开目录" } else { "Open folder" })
                         .with_variant(ButtonVariant::Subtle)
                         .with_size(ButtonSize::Sm),
                 );
@@ -1455,45 +1523,103 @@ fn render_game_detail_page(
 
         let status_text = game.format_status(zh);
         let detail_text = format_detail(&game.detail, zh);
-        let path_text = if zh {
-            format!("安装目录：{}", game.config.game_dir.display())
-        } else {
-            format!("Install folder: {}", game.config.game_dir.display())
+        let version_value = match &game.install_state {
+            GameInstallState::Installed { version } => format!("v{version}"),
+            GameInstallState::NotInstalled => {
+                if zh {
+                    "尚未安装".to_owned()
+                } else {
+                    "Not installed".to_owned()
+                }
+            }
         };
+        let path_value = game.config.game_dir.display().to_string();
 
-        v.container(keys::PROGRESS_PANEL, fluent_card(10.0, 20.0), |pv| {
-            draw_text(
-                pv,
-                keys::PROGRESS_STATUS,
-                &status_text,
-                14.0,
-                600,
-                Token::TEXT_PRIMARY,
+        v.section_stack(keys::SECTION_STACK, SectionDensity::Spacious, |stack| {
+            stack.section(
+                keys::SEC_OVERVIEW,
+                if zh {
+                    "状态与安装信息"
+                } else {
+                    "Status & installation"
+                },
+                |sec| {
+                    sec.item(keys::PROGRESS_PANEL, |iv| {
+                        iv.container(keys::META_CARD, fluent_card(12.0, 20.0), |pv| {
+                            draw_text(
+                                pv,
+                                keys::PROGRESS_STATUS,
+                                &status_text,
+                                14.0,
+                                600,
+                                Token::TEXT_PRIMARY,
+                            );
+                            if let Some(ref detail) = detail_text {
+                                draw_text(
+                                    pv,
+                                    keys::PROGRESS_DETAIL,
+                                    detail,
+                                    12.0,
+                                    400,
+                                    Token::TEXT_SECONDARY,
+                                );
+                            }
+                            if game.busy {
+                                pv.progress(
+                                    keys::PROGRESS_BAR,
+                                    ProgressDesc::new(Rect::ZERO).value(game.progress),
+                                );
+                            }
+                            render_meta_row(
+                                pv,
+                                keys::META_VERSION_ROW,
+                                keys::META_VERSION_LABEL,
+                                keys::META_VERSION_VALUE,
+                                if zh {
+                                    "当前版本"
+                                } else {
+                                    "Installed version"
+                                },
+                                &version_value,
+                            );
+                            render_meta_row(
+                                pv,
+                                keys::META_PATH_ROW,
+                                keys::META_PATH_LABEL,
+                                keys::META_PATH_VALUE,
+                                if zh { "安装目录" } else { "Install folder" },
+                                &path_value,
+                            );
+                        });
+                    });
+                },
             );
-            if let Some(ref detail) = detail_text {
-                draw_text(
-                    pv,
-                    keys::PROGRESS_DETAIL,
-                    detail,
-                    12.0,
-                    400,
-                    Token::TEXT_SECONDARY,
-                );
+
+            if let Some(ref notes) = game.release_notes {
+                let trimmed = notes.trim();
+                if !trimmed.is_empty() {
+                    stack.section(
+                        keys::SEC_NOTES,
+                        if zh { "更新说明" } else { "Release notes" },
+                        |sec| {
+                            sec.item(keys::NOTES_CARD, |iv| {
+                                iv.container(keys::NOTES_CARD + 1, fluent_card(6.0, 20.0), |nv| {
+                                    for (idx, line) in trimmed.lines().take(24).enumerate() {
+                                        draw_text(
+                                            nv,
+                                            keys::NOTES_LINE_BASE + idx as u64,
+                                            line,
+                                            13.0,
+                                            400,
+                                            Token::TEXT_SECONDARY,
+                                        );
+                                    }
+                                });
+                            });
+                        },
+                    );
+                }
             }
-            if game.busy {
-                pv.progress(
-                    keys::PROGRESS_BAR,
-                    ProgressDesc::new(Rect::ZERO).value(game.progress),
-                );
-            }
-            draw_text(
-                pv,
-                keys::PATH_TEXT,
-                &path_text,
-                12.0,
-                400,
-                Token::TEXT_SECONDARY,
-            );
         });
 
         if let Some(ref err) = game.error_message {
@@ -1502,68 +1628,28 @@ fn render_game_detail_page(
                 AlertDesc::new(Rect::ZERO, Severity::Warning, err),
             );
         }
-
-        if let Some(ref notes) = game.release_notes {
-            let trimmed = notes.trim();
-            if !trimmed.is_empty() {
-                v.container(keys::NOTES_CARD, fluent_card(8.0, 20.0), |nv| {
-                    draw_text(
-                        nv,
-                        keys::NOTES_HEADER,
-                        if zh { "更新说明" } else { "Release Notes" },
-                        14.0,
-                        600,
-                        Token::TEXT_PRIMARY,
-                    );
-                    for (idx, line) in trimmed.lines().take(12).enumerate() {
-                        draw_text(
-                            nv,
-                            keys::NOTES_LINE_BASE + idx as u64,
-                            line,
-                            12.0,
-                            400,
-                            Token::TEXT_SECONDARY,
-                        );
-                    }
-                });
-            }
-        }
     });
 }
 
 fn render_launcher_updates_page(
     view: &mut ViewBuilder<'_>,
-    content_rect: Rect,
     state: &LauncherAppState,
     poll_interval_minutes: u64,
     zh: bool,
 ) {
-    let mut host_desc = RawNodeDesc::container()
-        .column()
-        .gap(20.0)
-        .padding(Edges::all(32.0))
-        .width(Dim::px(content_rect.size.x.max(0.0)))
-        .height(Dim::px(content_rect.size.y.max(0.0)));
-    host_desc.position = Position::Absolute as u8;
-    host_desc.inset = Edges {
-        left: content_rect.origin.x,
-        top: content_rect.origin.y,
-        right: 0.0,
-        bottom: 0.0,
-    };
-
     let poll_label = if poll_interval_minutes == 0 {
         if zh {
-            "后台更新轮询：已关闭".to_owned()
+            "后台轮询已关闭".to_owned()
         } else {
-            "Background update polling: Disabled".to_owned()
+            "Background polling disabled".to_owned()
         }
     } else if zh {
-        format!("后台更新轮询：每 {poll_interval_minutes} 分钟（托盘驻留生效）")
+        format!("每 {poll_interval_minutes} 分钟后台检查更新（托盘驻留生效）")
     } else {
-        format!("Background update polling: Every {poll_interval_minutes} minutes (tray active)")
+        format!("Checks every {poll_interval_minutes} min in background (tray active)")
     };
 
+    let subtitle = format!("Unbound Engine Hub v{LAUNCHER_VERSION} · {poll_label}");
     let version_label = if zh {
         format!("当前版本：Unbound Engine Hub v{LAUNCHER_VERSION}")
     } else {
@@ -1573,70 +1659,42 @@ fn render_launcher_updates_page(
     let status_text = state.format_launcher_status(zh);
     let detail_text = format_detail(&state.launcher_detail, zh);
 
-    view.container(keys::CONTENT_HOST, host_desc, |v| {
-        draw_text(
-            v,
-            keys::TITLE_TEXT,
-            if zh {
-                "更新中心"
-            } else {
-                "Hub & Game Updates"
-            },
-            28.0,
-            600,
-            Token::TEXT_PRIMARY,
+    render_scrollable_page(view, |v| {
+        v.page_header(
+            keys::PAGE_HEADER,
+            if zh { "更新中心" } else { "Updates" },
+            subtitle,
+            &[],
+            |_| {},
         );
 
-        v.container(keys::PROGRESS_PANEL, fluent_card(10.0, 20.0), |pv| {
-            draw_text(
-                pv,
-                keys::LAUNCHER_VERSION_TEXT,
-                &version_label,
-                14.0,
-                600,
-                Token::TEXT_PRIMARY,
-            );
-            draw_text(
-                pv,
-                keys::LAUNCHER_POLL_TEXT,
-                &poll_label,
-                12.0,
-                400,
-                Token::TEXT_SECONDARY,
-            );
-            draw_text(
-                pv,
-                keys::LAUNCHER_STATUS_TEXT,
-                &status_text,
-                14.0,
-                400,
-                Token::TEXT_PRIMARY,
-            );
-            if let Some(ref detail) = detail_text {
-                draw_text(
-                    pv,
-                    keys::PROGRESS_DETAIL,
-                    detail,
-                    12.0,
-                    400,
-                    Token::TEXT_SECONDARY,
-                );
-            }
-            if state.launcher_updating {
-                pv.progress(
-                    keys::PROGRESS_BAR,
-                    ProgressDesc::new(Rect::ZERO).value(state.launcher_progress),
-                );
-            }
-        });
-
         v.row_center(keys::ACTION_ROW, 10.0, |av| {
+            if state.launcher_update.is_some() && !state.launcher_updating {
+                let mut update_layout = RawNodeDesc::container();
+                update_layout.min_width = Dim::px(PRIMARY_CTA_MIN_WIDTH);
+                update_layout.flex_shrink = 0.0;
+                av.add_with_layout(
+                    keys::BTN_UPDATE_LAUNCHER,
+                    update_layout,
+                    ButtonDesc::new(
+                        Rect::ZERO,
+                        if zh {
+                            "立即更新启动器"
+                        } else {
+                            "Update Hub now"
+                        },
+                    )
+                    .with_variant(ButtonVariant::Primary)
+                    .with_size(ButtonSize::Md),
+                );
+            }
+
             let mut check_btn = ButtonDesc::new(
                 Rect::ZERO,
                 if zh {
                     "检查全部更新"
                 } else {
-                    "Check All Updates"
+                    "Check all updates"
                 },
             )
             .with_variant(ButtonVariant::Secondary)
@@ -1644,21 +1702,128 @@ fn render_launcher_updates_page(
             if state.launcher_checking || state.launcher_updating {
                 check_btn.loading = true;
             }
-            av.button(keys::BTN_CHECK_ALL, check_btn);
+            let mut check_layout = RawNodeDesc::container();
+            check_layout.min_width = Dim::px(PRIMARY_CTA_MIN_WIDTH);
+            check_layout.flex_shrink = 0.0;
+            av.add_with_layout(keys::BTN_CHECK_ALL, check_layout, check_btn);
+        });
 
-            if state.launcher_update.is_some() && !state.launcher_updating {
-                av.button(
-                    keys::BTN_UPDATE_LAUNCHER,
-                    ButtonDesc::new(
-                        Rect::ZERO,
-                        if zh {
-                            "立即更新启动器"
-                        } else {
-                            "Update Hub Now"
-                        },
-                    )
-                    .with_variant(ButtonVariant::Primary)
-                    .with_size(ButtonSize::Md),
+        v.section_stack(keys::SECTION_STACK, SectionDensity::Spacious, |stack| {
+            stack.section(
+                keys::SEC_HUB_STATUS,
+                if zh { "启动器状态" } else { "Hub status" },
+                |sec| {
+                    sec.item(keys::PROGRESS_PANEL, |iv| {
+                        iv.container(keys::META_CARD, fluent_card(10.0, 20.0), |pv| {
+                            draw_text(
+                                pv,
+                                keys::LAUNCHER_VERSION_TEXT,
+                                &version_label,
+                                14.0,
+                                600,
+                                Token::TEXT_PRIMARY,
+                            );
+                            draw_text(
+                                pv,
+                                keys::LAUNCHER_STATUS_TEXT,
+                                &status_text,
+                                13.0,
+                                400,
+                                Token::TEXT_SECONDARY,
+                            );
+                            if let Some(ref detail) = detail_text {
+                                draw_text(
+                                    pv,
+                                    keys::PROGRESS_DETAIL,
+                                    detail,
+                                    12.0,
+                                    400,
+                                    Token::TEXT_SECONDARY,
+                                );
+                            }
+                            if state.launcher_updating {
+                                pv.progress(
+                                    keys::PROGRESS_BAR,
+                                    ProgressDesc::new(Rect::ZERO).value(state.launcher_progress),
+                                );
+                            }
+                            draw_text(
+                                pv,
+                                keys::LAUNCHER_POLL_TEXT,
+                                &poll_label,
+                                12.0,
+                                400,
+                                Token::TEXT_SECONDARY,
+                            );
+                        });
+                    });
+                },
+            );
+
+            if !state.games.is_empty() {
+                stack.section(
+                    keys::SEC_MANAGED_APPS,
+                    if zh {
+                        "已托管应用与示例"
+                    } else {
+                        "Managed apps & demos"
+                    },
+                    |sec| {
+                        sec.item(keys::MANAGED_APPS_CARD, |iv| {
+                            iv.container(
+                                keys::MANAGED_APPS_CARD + 1,
+                                fluent_card(12.0, 20.0),
+                                |cv| {
+                                    for (idx, game) in state.games.iter().enumerate() {
+                                        let idx_u64 = idx as u64;
+                                        let summary = match &game.install_state {
+                                            GameInstallState::Installed { version } => {
+                                                if game.has_game_update() {
+                                                    if zh {
+                                                        format!("v{version} · 有可用更新")
+                                                    } else {
+                                                        format!("v{version} · Update available")
+                                                    }
+                                                } else if zh {
+                                                    format!("v{version} · 已安装")
+                                                } else {
+                                                    format!("v{version} · Installed")
+                                                }
+                                            }
+                                            GameInstallState::NotInstalled => {
+                                                if zh {
+                                                    "未安装".to_owned()
+                                                } else {
+                                                    "Not installed".to_owned()
+                                                }
+                                            }
+                                        };
+                                        cv.row_between(
+                                            keys::MANAGED_APP_ROW_BASE + idx_u64,
+                                            |rv| {
+                                                draw_text(
+                                                    rv,
+                                                    keys::MANAGED_APP_NAME_BASE + idx_u64,
+                                                    &game.config.name,
+                                                    14.0,
+                                                    600,
+                                                    Token::TEXT_PRIMARY,
+                                                );
+                                                draw_text(
+                                                    rv,
+                                                    keys::MANAGED_APP_STATUS_BASE + idx_u64,
+                                                    &summary,
+                                                    12.0,
+                                                    400,
+                                                    Token::TEXT_SECONDARY,
+                                                );
+                                            },
+                                        );
+                                    }
+                                },
+                            );
+                        });
+                    },
                 );
             }
         });
@@ -1669,6 +1834,25 @@ fn render_launcher_updates_page(
                 AlertDesc::new(Rect::ZERO, Severity::Warning, err),
             );
         }
+    });
+}
+
+fn render_empty_library_page(view: &mut ViewBuilder<'_>, zh: bool) {
+    render_scrollable_page(view, |v| {
+        v.container(keys::EMPTY_STATE_CARD, fluent_card(8.0, 24.0), |cv| {
+            draw_text(
+                cv,
+                keys::EMPTY_STATE_TEXT,
+                if zh {
+                    "尚未配置任何托管应用或示例，请检查 launcher.toml 配置。"
+                } else {
+                    "No managed apps or demos configured. Check launcher.toml."
+                },
+                14.0,
+                400,
+                Token::TEXT_SECONDARY,
+            );
+        });
     });
 }
 
@@ -1906,7 +2090,7 @@ impl Application for StandaloneLauncherApp {
         }
 
         if dirty {
-            EventOutcome::new(DirtyFlags::PAINT)
+            EventOutcome::new(DirtyFlags::LAYOUT | DirtyFlags::PAINT)
         } else {
             EventOutcome::default()
         }
@@ -1915,59 +2099,70 @@ impl Application for StandaloneLauncherApp {
     fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
         let zh = self.is_zh();
 
-        // 1. 顶部无边框自定义标题栏（与侧边栏平滑衔接，无底部硬分割线）。
-        let title_bar = TitleBarDesc::new("Unbound Engine Hub")
-            .subtitle(format!("v{LAUNCHER_VERSION}"))
-            .height(TITLE_BAR_HEIGHT)
-            .show_title(true)
-            .show_minimize(true)
-            .show_maximize(true)
-            .show_close(true)
-            .show_bottom_divider(false)
-            .backdrop_mode(TitleBarBackdropMode::Transparent);
-        let title_host = RawNodeDesc::container()
-            .absolute()
-            .inset(Edges::ltrb(0.0, 0.0, 0.0, 0.0))
+        let root_desc = RawNodeDesc::container()
+            .column()
             .width(Dim::percent(100.0))
-            .height(Dim::px(TITLE_BAR_HEIGHT));
-        view.container(keys::TITLE_BAR_HOST, title_host, |bar| {
-            bar.title_bar_with(title_bar);
+            .height(Dim::percent(100.0));
+
+        view.container(keys::ROOT_COLUMN, root_desc, |root| {
+            // 1. 顶部无边框自定义标题栏（常规文档流占位，确保与下方导航轨零重叠且拖拽/控制按钮正常命中）。
+            let title_bar = TitleBarDesc::new("Unbound Engine Hub")
+                .subtitle(format!("v{LAUNCHER_VERSION}"))
+                .height(TITLE_BAR_HEIGHT)
+                .show_title(true)
+                .show_minimize(true)
+                .show_maximize(true)
+                .show_close(true)
+                .show_bottom_divider(false)
+                .backdrop_mode(TitleBarBackdropMode::Transparent);
+            root.title_bar_with(title_bar);
+
+            // 2. 主体双栏弹性区：左侧固定宽度 NavigationView + 右侧独立弹性内容区（严禁重叠遮挡命中）。
+            let mut body_desc = RawNodeDesc::container().row().width(Dim::percent(100.0));
+            body_desc.flex_grow = 1.0;
+            body_desc.min_width = Dim::px(0.0);
+            body_desc.min_height = Dim::px(0.0);
+
+            root.container(keys::BODY_ROW, body_desc, |body| {
+                let nav_desc = self.build_nav_desc(state);
+                let mut nav_layout_desc = RawNodeDesc::container()
+                    .width(Dim::px(NAV_PANE_WIDTH))
+                    .height(Dim::percent(100.0));
+                nav_layout_desc.flex_shrink = 0.0;
+                body.add_with_layout(keys::NAV_VIEW, nav_layout_desc, nav_desc);
+
+                let mut pane_desc = RawNodeDesc::container()
+                    .column()
+                    .height(Dim::percent(100.0));
+                pane_desc.flex_grow = 1.0;
+                pane_desc.min_width = Dim::px(0.0);
+                pane_desc.min_height = Dim::px(0.0);
+
+                body.container(keys::CONTENT_PANE, pane_desc, |pane| {
+                    if state.selected_nav_id == NAVIGATION_VIEW_SETTINGS_ID {
+                        self.settings.render_into(pane);
+                    } else if state.selected_nav_id == NAV_UPDATES_ID {
+                        render_launcher_updates_page(
+                            pane,
+                            state,
+                            self.options.config.ui.poll_interval_minutes,
+                            zh,
+                        );
+                    } else if let Some(idx) = state.selected_game_index()
+                        && let Some(game) = state.games.get(idx)
+                    {
+                        render_game_detail_page(
+                            pane,
+                            game,
+                            state.running_game_index == Some(idx),
+                            zh,
+                        );
+                    } else {
+                        render_empty_library_page(pane, zh);
+                    }
+                });
+            });
         });
-
-        // 2. 框架标准侧边栏 NavigationView（左侧应用与示例库 + 底部更新与设置）。
-        let nav_desc = self.build_nav_desc(state);
-        let nav_state = NavigationViewState {
-            selected_item_id: Some(state.selected_nav_id),
-            is_pane_open: true,
-            ..NavigationViewState::default()
-        };
-        let nav_layout = nav_desc.compute_layout(&nav_state);
-        self.last_content_rect = nav_layout.content_rect;
-        view.add(keys::NAV_VIEW, nav_desc);
-
-        // 3. 右侧主内容区：游戏详情 / 更新中心 / 框架内置设置页。
-        let content_rect = self.last_content_rect;
-        if state.selected_nav_id == NAVIGATION_VIEW_SETTINGS_ID {
-            self.settings.render_into(view, content_rect);
-        } else if state.selected_nav_id == NAV_UPDATES_ID {
-            render_launcher_updates_page(
-                view,
-                content_rect,
-                state,
-                self.options.config.ui.poll_interval_minutes,
-                zh,
-            );
-        } else if let Some(idx) = state.selected_game_index()
-            && let Some(game) = state.games.get(idx)
-        {
-            render_game_detail_page(
-                view,
-                content_rect,
-                game,
-                state.running_game_index == Some(idx),
-                zh,
-            );
-        }
     }
 }
 
@@ -1998,4 +2193,193 @@ pub fn run_launcher_window(
         crate::runner::LauncherError::Update(format!("launcher window exited with error: {err}"))
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use unbound_app::{AppRuntime, PointerButton};
+    use unbound_math::Vec2;
+    use unbound_settings::{
+        SETTINGS_SEARCH_INPUT_KEY, STANDARD_GENERAL_MODULE_ID, SettingsModuleId, encode_action_key,
+    };
+
+    use crate::settings::SETTINGS_VIEW_HOST_KEY;
+
+    fn build_test_runtime() -> (tempfile::TempDir, AppRuntime<StandaloneLauncherApp>) {
+        let dir = tempfile::tempdir().expect("create temp dir for launcher UI test");
+        let launcher_dir = dir.path().to_path_buf();
+        let settings_path = launcher_dir.join("settings.json");
+        let options = LauncherWindowOptions {
+            config: LauncherConfig::default_standalone(),
+            launcher_dir: launcher_dir.clone(),
+            current_exe: launcher_dir.join("unbound-engine-hub"),
+            offline: true,
+            start_minimized: false,
+        };
+        let settings = LauncherSettingsHost::load_from_path(settings_path, true);
+        let app = StandaloneLauncherApp::with_settings(options, settings);
+        let mut rt = AppRuntime::new(app, Vec2::new(WINDOW_WIDTH as f32, WINDOW_HEIGHT as f32));
+        let _ = rt.frame(0.0);
+        // 清空首帧可能产生的初始化窗口命令（如背景材质同步）。
+        let _ = rt.drain_window_commands();
+        (dir, rt)
+    }
+
+    fn click_point(rt: &mut AppRuntime<StandaloneLauncherApp>, pos: Vec2) {
+        let _ = rt.pointer_move(pos);
+        let _ = rt.pointer_down(pos, PointerButton::Left);
+        let _ = rt.pointer_up(pos, PointerButton::Left);
+        let _ = rt.frame(0.016);
+    }
+
+    #[test]
+    fn title_bar_and_nav_view_do_not_overlap_and_title_bar_drags() {
+        let (_dir, mut rt) = build_test_runtime();
+
+        let nav_rect = rt
+            .widget_rect(keys::NAV_VIEW)
+            .expect("NAV_VIEW must be laid out");
+        let content_rect = rt
+            .widget_rect(keys::CONTENT_PANE)
+            .expect("CONTENT_PANE must be laid out");
+
+        assert!(
+            nav_rect.origin.y >= TITLE_BAR_HEIGHT - 0.5,
+            "NAV_VIEW top ({}) must sit below title bar ({TITLE_BAR_HEIGHT}) without overlapping",
+            nav_rect.origin.y
+        );
+        assert!(
+            (nav_rect.size.x - NAV_PANE_WIDTH).abs() <= 1.0,
+            "NAV_VIEW width ({}) must be constrained to NAV_PANE_WIDTH ({NAV_PANE_WIDTH})",
+            nav_rect.size.x
+        );
+        assert!(
+            content_rect.origin.x >= nav_rect.max().x - 0.5,
+            "CONTENT_PANE left ({}) must start to the right of NAV_VIEW ({})",
+            content_rect.origin.x,
+            nav_rect.max().x
+        );
+        assert!(
+            content_rect.origin.y >= TITLE_BAR_HEIGHT - 0.5,
+            "CONTENT_PANE top ({}) must sit below title bar ({TITLE_BAR_HEIGHT})",
+            content_rect.origin.y
+        );
+
+        // 点击标题栏空白区域应发出系统拖拽命令 WindowCommand::StartDrag。
+        let drag_pos = Vec2::new(400.0, TITLE_BAR_HEIGHT * 0.5);
+        let _ = rt.pointer_move(drag_pos);
+        let _ = rt.pointer_down(drag_pos, PointerButton::Left);
+        let cmds = rt.drain_window_commands();
+        assert!(
+            cmds.contains(&WindowCommand::StartDrag),
+            "clicking blank title bar at {drag_pos:?} must emit WindowCommand::StartDrag, got {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn settings_sidebar_and_controls_are_clickable() {
+        let (_dir, mut rt) = build_test_runtime();
+
+        let nav_rect = rt
+            .widget_rect(keys::NAV_VIEW)
+            .expect("NAV_VIEW must be laid out");
+
+        // 点击外侧导航栏底部「设置」页脚项。
+        let settings_footer_pos = Vec2::new(nav_rect.origin.x + 80.0, nav_rect.max().y - 24.0);
+        click_point(&mut rt, settings_footer_pos);
+        assert_eq!(
+            rt.state().selected_nav_id,
+            NAVIGATION_VIEW_SETTINGS_ID,
+            "clicking Settings footer item must switch selected_nav_id to Settings"
+        );
+
+        let host_rect = rt
+            .widget_rect(SETTINGS_VIEW_HOST_KEY)
+            .expect("SETTINGS_VIEW_HOST_KEY must render when Settings is selected");
+        assert!(
+            host_rect.origin.x >= nav_rect.max().x - 0.5 && host_rect.size.x > 600.0,
+            "settings host rect {host_rect:?} must sit beside NAV_VIEW without overlap"
+        );
+
+        // 验证初始激活模块为 General。
+        assert_eq!(
+            rt.app().settings.controller.view_state().active_module,
+            SettingsModuleId::Custom(STANDARD_GENERAL_MODULE_ID.to_owned())
+        );
+
+        // 点击设置侧边栏第 2 个模块（语言与区域），确认点击命中且状态切换。
+        let second_module_rect = rt
+            .widget_rect(encode_action_key(0x0001, 1))
+            .expect("second settings sidebar item must render");
+        click_point(&mut rt, second_module_rect.center());
+        assert_ne!(
+            rt.app().settings.controller.view_state().active_module,
+            SettingsModuleId::Custom(STANDARD_GENERAL_MODULE_ID.to_owned()),
+            "clicking second Settings sidebar item must switch active module"
+        );
+
+        // 再点击回第 1 个模块（常规与外观）。
+        let first_module_rect = rt
+            .widget_rect(encode_action_key(0x0001, 0))
+            .expect("first settings sidebar item must render");
+        click_point(&mut rt, first_module_rect.center());
+        assert_eq!(
+            rt.app().settings.controller.view_state().active_module,
+            SettingsModuleId::Custom(STANDARD_GENERAL_MODULE_ID.to_owned()),
+            "clicking first Settings sidebar item must switch back to General"
+        );
+
+        // 验证设置页内搜索框位于有效区域且可点击。
+        let search_rect = rt
+            .widget_rect(SETTINGS_SEARCH_INPUT_KEY)
+            .expect("SETTINGS_SEARCH_INPUT_KEY must render inside Settings");
+        assert!(
+            search_rect.origin.x > host_rect.origin.x && search_rect.max().x <= WINDOW_WIDTH as f32,
+            "settings search input {search_rect:?} must lie within viewport"
+        );
+        click_point(&mut rt, search_rect.center());
+    }
+
+    #[test]
+    fn game_detail_and_updates_buttons_are_clickable() {
+        let (_dir, mut rt) = build_test_runtime();
+
+        let nav_rect = rt
+            .widget_rect(keys::NAV_VIEW)
+            .expect("NAV_VIEW must be laid out");
+        let primary_rect = rt
+            .widget_rect(keys::BTN_PRIMARY)
+            .expect("BTN_PRIMARY must render on Game Detail page");
+        let secondary_rect = rt
+            .widget_rect(keys::BTN_SECONDARY)
+            .expect("BTN_SECONDARY must render on Game Detail page");
+
+        assert!(
+            primary_rect.origin.x >= nav_rect.max().x,
+            "BTN_PRIMARY {primary_rect:?} must not be overlapped by NAV_VIEW {nav_rect:?}"
+        );
+        assert!(
+            secondary_rect.origin.x >= primary_rect.max().x,
+            "BTN_SECONDARY {secondary_rect:?} must sit to the right of BTN_PRIMARY {primary_rect:?}"
+        );
+
+        // 切换到「更新」页（设置页脚项正上方一格）并验证「全部检查更新」按钮可点击。
+        let updates_footer_pos = Vec2::new(nav_rect.origin.x + 80.0, nav_rect.max().y - 68.0);
+        click_point(&mut rt, updates_footer_pos);
+        assert_eq!(
+            rt.state().selected_nav_id,
+            NAV_UPDATES_ID,
+            "clicking Updates footer item must switch to NAV_UPDATES_ID"
+        );
+
+        let check_all_rect = rt
+            .widget_rect(keys::BTN_CHECK_ALL)
+            .expect("BTN_CHECK_ALL must render on Updates page");
+        assert!(
+            check_all_rect.origin.x >= nav_rect.max().x,
+            "BTN_CHECK_ALL {check_all_rect:?} must sit inside content pane"
+        );
+        click_point(&mut rt, check_all_rect.center());
+    }
 }
