@@ -13,7 +13,9 @@
 | `CheckBoxWithDescription` | 需要副标题解释后果的勾选框 | 同 `CheckBox` | 空间紧张的 `Compact` 工具条 |
 | `ToggleButton` | 工具栏/面板上的模式锁定（如加粗、网格吸附、同步滚动），激活态须走柔底 + 指示条 | 切换即刻生效，靠柔底/指示条反馈 | 长表单中的普通布尔选项，或非主 CTA 满铺 `Token::PRIMARY` 实心块 |
 | `RadioButton` / `RadioButtons` | 2–5 个互斥选项且需要同屏直接对比 | 选中即切换 | 超过 6 项仍铺开（应改用 `ComboBox`） |
-| `Segmented` | 2–4 个同级视图模式或过滤态切换（默认 `4px` 圆角柔底 `Token::PRIMARY_SOFT` + `2px` 指示条） | 切换即刻生效 | 选项文案过长导致截断，或手写大药丸按钮替代（历史 `ButtonDesc::pill_filter` 已物理移除） |
+| `Segmented` | 2–4 个短标签同级视图模式或过滤态切换（默认 `4px` 圆角柔底 `Token::PRIMARY_SOFT` + `2px` 指示条） | 切换即刻生效 | 选项文案过长导致截断，或手写大药丸按钮替代（历史 `ButtonDesc::pill_filter` 已物理移除） |
+| `ComboBox` / `SelectDesc` | ≥3 项枚举或下拉单选（点击展开查看全部选项） | 选中即生效或随表单提交 | 用 `字段名: 当前值` 点击循环普通按钮或假开关轮询互斥枚举 |
+| `NumberBox` / `Stepper` | 有界数值输入，须附校验反馈与单位后缀 | 校验通过后生效 | 静默吞错或无单位后缀 |
 
 ### 按钮家族与命令入口
 

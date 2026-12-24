@@ -14,7 +14,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 
-const ASSET_URL_PATTERN = "https:\\/\\/github\\.com\\/user-attachments\\/assets\\/[0-9a-f-]+";
+const ASSET_URL_PATTERN = "(?:https:\\/\\/github\\.com\\/user-attachments\\/assets\\/[0-9a-f-]+|https:\\/\\/github\\.com\\/[^\\s/]+\\/[^\\s/]+\\/releases\\/download\\/visual-gallery-media\\/[^\\s)'\">]+)";
 const IMAGE_SOFT_LIMIT_BYTES = 300 * 1024;
 const IMAGE_HARD_LIMIT_BYTES = 1024 * 1024;
 const VIDEO_SOFT_LIMIT_BYTES = 1536 * 1024;
@@ -1327,6 +1327,36 @@ function formatMediaDisplayName(stem) {
     .trim() || "Capture";
 }
 
+function parseThemeVariantStem(stem) {
+  const raw = String(stem || "").trim();
+  const match = raw.match(/^(.*?)(?:[_-])(light|dark)$/i);
+  if (!match || !match[1]) {
+    return { baseStem: raw, theme: "" };
+  }
+  const baseRaw = match[1].replace(/(?:[_-])default$/i, "") || match[1];
+  return { baseStem: baseRaw, theme: match[2].toLowerCase() };
+}
+
+function formatThemeLabel(theme, lang) {
+  if (theme === "light") {
+    return lang === "zh" ? "\u6D45\u8272\uFF08Light\uFF09" : "Light";
+  }
+  if (theme === "dark") {
+    return lang === "zh" ? "\u6DF1\u8272\uFF08Dark\uFF09" : "Dark";
+  }
+  return theme;
+}
+
+function formatThemeItemName(baseName, theme, lang) {
+  if (theme === "light") {
+    return lang === "zh" ? `${baseName}\uFF08\u6D45\u8272\uFF09` : `${baseName} (Light)`;
+  }
+  if (theme === "dark") {
+    return lang === "zh" ? `${baseName}\uFF08\u6DF1\u8272\uFF09` : `${baseName} (Dark)`;
+  }
+  return baseName;
+}
+
 function buildCiBoardSceneBlock(boardId, boardName, boardReports, attachments, platformOrder, lang) {
   const mediaGroups = new Map();
   const boardIssues = [];
@@ -1413,7 +1443,24 @@ function buildCiBoardSceneBlock(boardId, boardName, boardReports, attachments, p
       lines.push("", summaryLine);
     }
   } else {
-    for (const g of mediaGroups.values()) {
+    // Pair matching `<base>_light` and `<base>_dark` static image captures so
+    // single-platform boards render a 2-column Light | Dark table and multi-platform
+    // boards render Light immediately followed by Dark.
+    const themePairs = new Map();
+    for (const [gKey, g] of mediaGroups.entries()) {
+      if (g.kind !== "image") continue;
+      const parsed = parseThemeVariantStem(g.stem);
+      if (!parsed.theme) continue;
+      const pairKey = parsed.baseStem.toLowerCase();
+      if (!themePairs.has(pairKey)) {
+        themePairs.set(pairKey, { baseStem: parsed.baseStem, lightKey: null, darkKey: null });
+      }
+      const pair = themePairs.get(pairKey);
+      if (parsed.theme === "light") pair.lightKey = gKey;
+      if (parsed.theme === "dark") pair.darkKey = gKey;
+    }
+
+    const collectPlatformUrls = (g) => {
       const labels = [];
       const urls = [];
       const usedUrls = new Set();
@@ -1427,12 +1474,64 @@ function buildCiBoardSceneBlock(boardId, boardName, boardReports, attachments, p
           }
         }
       }
+      return { labels, urls };
+    };
+
+    const caption =
+      lang === "zh"
+        ? "\u6700\u65B0\u5B9E\u51B5\u91C7\u96C6"
+        : "Latest live capture";
+
+    const consumedKeys = new Set();
+    for (const [gKey, g] of mediaGroups.entries()) {
+      if (consumedKeys.has(gKey)) continue;
+
+      if (g.kind === "image") {
+        const parsed = parseThemeVariantStem(g.stem);
+        const pair = parsed.theme ? themePairs.get(parsed.baseStem.toLowerCase()) : null;
+        if (pair && pair.lightKey && pair.darkKey) {
+          consumedKeys.add(pair.lightKey);
+          consumedKeys.add(pair.darkKey);
+          const lightGroup = mediaGroups.get(pair.lightKey);
+          const darkGroup = mediaGroups.get(pair.darkKey);
+          const lightRes = collectPlatformUrls(lightGroup);
+          const darkRes = collectPlatformUrls(darkGroup);
+          const baseName = formatMediaDisplayName(pair.baseStem);
+
+          if (orderedPlatforms.length === 1 && lightRes.urls.length === 1 && darkRes.urls.length === 1) {
+            const pairLabels = [formatThemeLabel("light", lang), formatThemeLabel("dark", lang)];
+            const pairUrls = [lightRes.urls[0], darkRes.urls[0]];
+            const combinedIssues = [...lightGroup.issues, ...darkGroup.issues];
+            const rendered = renderMultiImage(baseName, caption, pairUrls, pairLabels, lang);
+            const itemStatus =
+              combinedIssues.length > 0
+                ? { status: "anomaly", anomalyReason: combinedIssues.join("; ") }
+                : { status: "ok", anomalyReason: "" };
+            lines.push("", applyStatusAnnotation(rendered, baseName, itemStatus, lang));
+            continue;
+          }
+
+          for (const [themeName, grp, res] of [
+            ["light", lightGroup, lightRes],
+            ["dark", darkGroup, darkRes],
+          ]) {
+            if (res.urls.length === 0) continue;
+            const themedName = formatThemeItemName(baseName, themeName, lang);
+            const rendered = renderMultiImage(themedName, caption, res.urls, res.labels, lang);
+            const itemStatus =
+              grp.issues.length > 0
+                ? { status: "anomaly", anomalyReason: grp.issues.join("; ") }
+                : { status: "ok", anomalyReason: "" };
+            lines.push("", applyStatusAnnotation(rendered, themedName, itemStatus, lang));
+          }
+          continue;
+        }
+      }
+
+      consumedKeys.add(gKey);
+      const { labels, urls } = collectPlatformUrls(g);
       if (urls.length === 0) continue;
 
-      const caption =
-        lang === "zh"
-          ? "\u6700\u65B0\u5B9E\u51B5\u91C7\u96C6"
-          : "Latest live capture";
       const rendered =
         g.kind === "video"
           ? renderMultiVideo(g.name, caption, urls, labels, lang)

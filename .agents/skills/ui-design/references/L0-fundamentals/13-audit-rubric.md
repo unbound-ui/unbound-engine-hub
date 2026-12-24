@@ -11,7 +11,7 @@ Every finding, whether produced directly or returned by a subagent, uses these f
 
 | Field | Content |
 |---|---|
-| **Lens** | hierarchy · layout · typography · color · depth · images · finishing |
+| **Lens** | behavior · hierarchy · layout · typography · color · depth · images · finishing |
 | **Severity** | P0 · P1 · P2 (below) |
 | **Location** | `file:line`, or a named region if the finding came from a screenshot |
 | **Rule** | The rule ID, e.g. `§2.3`. **Every finding cites one.** No rule ID means it's an opinion, not a finding |
@@ -44,6 +44,11 @@ Rendered as a table, most severe first:
 - Layout breaks or content is inaccessible at a supported viewport.
 - Content or diagnostic logs are hard-clipped vertically or horizontally by their container, making critical information unreadable.
 - UI guidance copy references a control or action that does not exist on the current screen (ghost button / phantom action).
+- Click-to-cycle buttons (`Field: Value`), fake binary toggles for mutually exclusive enums, or static read-only bars styled as editable inputs. `§2.1 §8.1`
+- Cancel/Save dialogs mutate live state without isolated draft rollback on Cancel, or creating an entity silently inserts an empty item that immediately errors while hiding required fields on a non-default tab. `§2.1 §8.4`
+- Inverted semantic color polarity (healthy state using warning/danger color, or conflict state falling back to neutral) or zero-conflict/empty dialogs retaining stale warning icons, copy, or primary labels (e.g., "Ignore & launch"). `§5.2.3 §2.1`
+- Asymmetric CRUD / insert-only trap: users can create or insert an entity but cannot edit or delete it (forced to leave unwanted items disabled forever) without an explicit domain rule or code comment justifying immutability. `§9.1`
+- Dead-end state, irreversible destructive action with no Undo or explicit confirmation, or silent discard of unsaved user edits on tab switch or dialog close. `§9.2 §9.3`
 
 **Report P0 findings even when the user asked about something else.** They are the one category that overrides scope.
 
@@ -52,7 +57,7 @@ Rendered as a table, most severe first:
 - Off-system values: arbitrary utilities, odd pixel numbers, one-off colors. `§1.5 §3.2 §4.1`
 - More than three text colors or more than two font weights. `§2.2.a §2.2.b`
 - Grey text on a colored background, or white-at-reduced-opacity text. `§2.3 §2.3.a`
-- More than one primary-looking action on a page. `§2.8`
+- More than one primary-looking action on a page (including competing recovery CTAs on error/blocking screens). `§2.8`
 - Inconsistent border radius across components. `§1.4.3`
 - Shadows written per component instead of drawn from the elevation set. `§6.2.1`
 - Depth cues inconsistent with light-from-above. `§6.1.1`
@@ -64,7 +69,13 @@ Rendered as a table, most severe first:
 - Peer actions in the same toolbar or button group mix outlined/filled and borderless plain-text styles without a hierarchy difference.
 - User-facing primary copy is inconsistent in language or missing localization (hard-coded foreign-language strings).
 - High-count homogeneous sub-lists (e.g. rules, mirrors, records) default to fully expanded and crowd the initial viewport.
-- Adjacent rows in the same container mix presence and absence of leading icons, producing staggered left-alignment baselines.
+- Adjacent rows in the same container mix presence/absence of leading icons or place variable-length leading status/action badges without a fixed column width or dedicated grid track, producing staggered primary-label left baselines. `§3.6`
+- Create vs. edit flows fail to distinguish dialog title and initial state, or protected/built-in items lack read-only or "Save as copy" guidance. `§2.1 §8.4`
+- Switching sibling tabs reverses the tab bar and page title order, or row tracks (checkbox / title / badge / action) collide or hard-clip without minimum title–subtitle spacing. `§3.6 §6.5`
+- Raw technical units shown in primary UI (unformatted bytes or long ms instead of KB/MB/GB and seconds), mismatched same-page preview examples, or orphan trailing rows in swatch/grid layouts. `§4.3 §3.6`
+- Low-frequency bulk-paste/raw-text import defaults to expanded, consecutive similar alert banners are unmerged, or ≥4 peer "add" buttons are not collapsed into a dropdown menu. `§2.4 §8.4`
+- On narrow viewports (`≤ 520px`), a top or collapsed summary bar / step header exceeds **20% of viewport height**, squeezing main content or pushing core actions below the fold. `§3.3.1 §3.5`
+- Same-screen regions (e.g., preflight card, option list, summary total) display contradictory capacity or status values because they are hardcoded or derived from separate sources instead of one shared state. `§9.3`
 
 ### P2 — polish
 
@@ -84,11 +95,12 @@ Rendered as a table, most severe first:
 ## Sweep order
 
 ```
-hierarchy → layout & spacing → typography → color → depth → images → finishing touches
+behavior → hierarchy → layout & spacing → typography → color → depth → images → finishing touches
 ```
 
 **Not negotiable, and causal rather than conventional:**
 
+- Behavioral defects (missing delete/cancel/undo controls, broken CRUD loops) change what controls exist on the screen—fix behavior before layout and hierarchy.
 - Hierarchy problems change what counts as a spacing problem — content fighting for attention presents simultaneously as a spacing, color and border problem, and none of those fixes work.
 - Spacing changes what counts as a border problem — §8.5.3 is literally "add space instead of a border," so unresolved spacing findings generate false border findings.
 - Color must settle before depth, because most depth techniques are color decisions in disguise (§6.4.1 is purely a color relationship).
@@ -103,6 +115,15 @@ Auditing out of order produces findings that later findings invalidate, and a re
 ## Sweep checklist
 
 Run in lens order. Every item cites the rule to reference in a finding; full rule text lives in the chapter file named at each lens heading, needed only for `Explain` or a disputed finding.
+
+### Behavior — `09-behavior-and-interaction.md`
+
+1. **CRUD Symmetry:** Can every user-created entity be created, read, edited, toggled (if applicable), and **deleted**? Are built-in vs. user items clearly differentiated? `9.1`
+2. **Reversibility & Escape:** Does `Cancel` / `Esc` roll back cleanly via an isolated draft? Do destructive actions provide Undo or explicit confirmation? `9.2`
+3. **Status & No Silent Loss:** Does every action produce immediate feedback, and are unsaved changes protected from silent discard? `9.3`
+4. **Control Honesty:** Do switches, buttons, inputs, and Enter/Esc/Blur semantics match user conceptual models consistently across sibling views? `9.4`
+5. **Error Prevention:** Are invalid, empty, or duplicate inputs caught early with clear recovery (preserving raw user input on rejection rather than resetting to defaults), and are disabled controls explained? `9.5`
+6. **Friction Calibration:** Are frequent positive flows low-friction while rare destructive actions are safely separated and guarded? `9.6`
 
 ### Hierarchy — `02-hierarchy.md`
 

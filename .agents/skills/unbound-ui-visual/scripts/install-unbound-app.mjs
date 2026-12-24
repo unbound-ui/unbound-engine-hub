@@ -195,15 +195,75 @@ function installPackage(mode, platform, installerPath, appDir, customCmd) {
   }
 }
 
+const NON_APP_EXTS = new Set([
+  ".sh",
+  ".bash",
+  ".zsh",
+  ".py",
+  ".js",
+  ".mjs",
+  ".cjs",
+  ".ps1",
+  ".bat",
+  ".cmd",
+  ".so",
+  ".dylib",
+  ".dll",
+  ".desktop",
+  ".txt",
+  ".md",
+  ".json",
+  ".toml",
+  ".yaml",
+  ".yml",
+]);
+
+function hasNativeBinaryHeader(filePath, platform) {
+  let fd = -1;
+  try {
+    fd = fs.openSync(filePath, "r");
+    const buf = Buffer.alloc(4);
+    const n = fs.readSync(fd, buf, 0, 4, 0);
+    if (n < 4) return false;
+    if (platform === "linux") {
+      return buf[0] === 0x7f && buf[1] === 0x45 && buf[2] === 0x4c && buf[3] === 0x46;
+    }
+    if (platform === "macos") {
+      const magic = buf.readUInt32BE(0);
+      return (
+        magic === 0xfeedface ||
+        magic === 0xfeedfacf ||
+        magic === 0xcefaedfe ||
+        magic === 0xcffaedfe ||
+        magic === 0xcafebabe
+      );
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (fd >= 0) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
 function isExecutableFile(filePath, platform) {
   try {
     const stat = fs.statSync(filePath);
     if (!stat.isFile()) return false;
+    const base = path.basename(filePath).toLowerCase();
+    const ext = path.extname(base);
     if (platform === "windows") {
-      const lower = filePath.toLowerCase();
-      return lower.endsWith(".exe") && !lower.includes("unins");
+      return ext === ".exe" && !base.includes("unins");
     }
-    return (stat.mode & 0o111) !== 0;
+    if ((stat.mode & 0o111) === 0) return false;
+    if (NON_APP_EXTS.has(ext) || base.includes(".so.")) return false;
+    return hasNativeBinaryHeader(filePath, platform);
   } catch {
     return false;
   }
@@ -290,12 +350,21 @@ function probeBinaryCandidates(platform, appDir, binName) {
     selected =
       unique.find((c) => path.basename(c).toLowerCase() === wantedExe) || "";
   }
-  if (!selected) {
-    selected =
-      unique.find((c) => {
-        const b = path.basename(c).toLowerCase();
-        return !b.includes("setup") && !b.includes("installer") && !b.includes("unins");
-      }) || "";
+  if (!selected && unique.length > 0) {
+    const scoreCandidate = (candidatePath) => {
+      const b = path.basename(candidatePath).toLowerCase();
+      let penalty = 0;
+      if (b.includes("unins") || b.includes("uninstall")) penalty += 1000;
+      if (b.includes("updater")) penalty += 500;
+      if (b.includes("crash") || b.includes("helper") || b.includes("daemon") || b.includes("attacher") || b.includes("injector")) penalty += 400;
+      if (/(?:-gui|-ui|-desktop|-showcase)(?:\.exe)?$/.test(b)) penalty -= 100;
+      if (b.includes("setup")) penalty += 300;
+      if (b.endsWith("-cli") || b.endsWith("-cli.exe")) penalty += 200;
+      if (b.includes("installer")) penalty += 50;
+      return penalty * 1000 + b.length;
+    };
+    const ranked = [...unique].sort((a, b) => scoreCandidate(a) - scoreCandidate(b));
+    selected = ranked[0] || "";
   }
 
   return { selected, candidates: unique.slice(0, 20) };

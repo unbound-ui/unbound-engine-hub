@@ -1,3 +1,32 @@
+# PENGJ_TEMPLATE_START
+# .pengj-templates/migrations.toml —— 下游依赖迁移水位线配置
+#
+# 【本块由模板托管】update 只替换 START/END 之间的说明，下面的 [[upstream]] 条目归项目所有，
+# 永不被覆盖。若你把本块整段删掉，update 会重新置顶插入一份并提示你复核残留的旧说明。
+#
+# 这份文件记录本仓库消费各上游依赖的迁移水位线。`doctor`、`migration check` 与
+# `dependency-migrate` 技能共用此文件作为唯一事实源。
+#
+# 每个上游依赖用一张 [[upstream]] 表登记：
+#
+#   [[upstream]]
+#   name = "example-lib"                # 上游唯一名称（必填）
+#   repo = "owner/example-lib"          # GitHub 仓库 owner/repo（必填）
+#   kind = "submodule"                  # 依赖接入形态（必填），三选一：
+#                                       #   submodule   —— git 子模块（定位字段 `path`）
+#                                       #   cargo-git   —— Cargo git 依赖（定位字段 `manifest_path`）
+#                                       #   release-pin —— 发布版本锁定（定位字段 `path` + `pattern`）
+#   path = "submodules/example-lib"     # submodule 与 release-pin 必填：相对项目根路径
+#   manifest_path = "Cargo.toml"        # cargo-git 必填：声明 git 依赖的 Cargo.toml 路径
+#   pattern = 'VERSION\s*=\s*"([^"]+)"' # release-pin 必填：提取版本号/tag 的正则（取第 1 捕获组）
+#   last_migrated_ref = "01234567"      # 最近已完成迁移的上游提交 SHA 或发布 tag
+#   applied_ids = []                    # 已消费并完成适配的迁移条目 ID 列表
+#   dismissed_ids = []                  # 经评估无需适配而显式忽略的迁移条目 ID 列表
+#
+# 本块以下的内容归项目所有：增删改 [[upstream]] 条目都随意。
+# 模板更新会逐字节保留你的条目，仅刷新上方受管说明块。
+# PENGJ_TEMPLATE_END
+
 # 上游依赖迁移水位线清单
 schema_version = 1
 

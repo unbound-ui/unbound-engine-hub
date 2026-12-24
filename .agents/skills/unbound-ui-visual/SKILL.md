@@ -55,16 +55,18 @@ node .agents/skills/unbound-ui-visual/scripts/capture-unbound-app.mjs \
 
 自动读取的 `visual-capture-reusable.yml` 环境变量：
 - `VISUAL_OUTPUT_DIR`、`VISUAL_PLATFORM`、`VISUAL_BOARD_ID`、`VISUAL_BOARD_NAME`
-- `VISUAL_MANIFEST`、`VISUAL_FFMPEG_BIN`、`VISUAL_APP_DIR`、`VISUAL_APP_BIN`
+- `VISUAL_MANIFEST`、`VISUAL_THEMES`（逗号分隔主题列表，如 `light,dark`）、`VISUAL_FFMPEG_BIN`、`VISUAL_APP_DIR`、`VISUAL_APP_BIN`
 - `UNBOUND_AGENT_BIN`、`UNBOUND_MCP_BIN`、`UNBOUND_CONTROL_MODE`
 
 ### 2.3 输出目录约定
 
 产物直接写入 `VISUAL_OUTPUT_DIR`：
-- `<surface>_<state>.png`（或 `.webp`）：每个界面状态的真实桌面截图（由 `visual-capture-reusable.yml` 自动转码为 WebP 并执行白屏/黑屏/纯色健康检测）。
+- `<surface>_<state>.png`（双主题应用统一命名为 `<surface>_light.png` / `<surface>_dark.png`）：每个界面状态的真实桌面截图（由 `visual-capture-reusable.yml` 自动转码为 WebP 并执行白屏/黑屏/纯色健康检测）。支持深浅双主题的应用在收到 `VISUAL_THEMES`（或 `--themes light,dark`）时，应提供确定性主题覆写入口（如 `--visual-theme <light|dark>` 或 `UNBOUND_THEME=<light|dark>`）并分别实拍浅色与深色两套图。
 - `<surface>_<flow>.mp4`：H.264 MP4 交互录屏（`yuv420p`、`crf 28`、`18fps`、`-movflags +faststart`、`-an`）。
 - `capture-report.json`：记录控制后端、各步骤耗时、产出媒体清单与异常明细。
-- `driver-health.json`：当步骤失败、超时或检测到崩溃/异常占位时自动输出，供 CI 原地标记告警且不掩盖问题。
+- `driver-health.json`：当步骤失败、超时、检测到崩溃/异常占位，或因控制后端缺失而跳过交互/断言动作时自动输出，供 CI 原地标记告警且杜绝静默假绿（配合 `--strict-actions` 可直接返回非零退出码）。
+
+支持的声明式动作 `op` 契约：`wait_ready`、`wait_text`、`click`、`click_role`、`right_click`、`drag`、`resize`、`invoke`、`press_key`、`type_text`、`scroll`、`assert_visible`、`assert_rect_moved`。
 
 ## 3. 声明式场景 JSON 契约
 
