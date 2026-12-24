@@ -260,7 +260,11 @@ jobs:
           MANIFEST_TMP="engine-hub-installer.release.toml"
           sed "s/^version = \".*\"/version = \"${VERSION}\"/" packaging/engine-hub-installer.toml > "$MANIFEST_TMP"
 
-          # 校验清单并打包单文件自解压安装器
+          # 校验清单并打包单文件自解压安装器（同步断言默认目录无未展开占位符）
+          if grep -Eq 'default_dir_(user|machine)\s*=\s*"[^"]*\{[a-z_]+\}' "$MANIFEST_TMP"; then
+            echo "::error::安装清单默认目录包含非法花括号占位符（请使用 %LOCALAPPDATA% / %PROGRAMFILES%）"
+            exit 1
+          fi
           tools/installer/unbound-installer-cli.exe validate "$MANIFEST_TMP"
           tools/installer/unbound-installer-cli.exe pack \
             --manifest "$MANIFEST_TMP" \

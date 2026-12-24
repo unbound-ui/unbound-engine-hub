@@ -12,7 +12,7 @@ version_probe_args = ["--version"]
 [install]
 scope = "per_user"
 default_scope = "per_user"
-default_dir_user = "{local_app_data}\\Unbound\\EngineHub"
+default_dir_user = "%LOCALAPPDATA%\\Unbound\\EngineHub"
 allow_dir_change = true
 allow_scope_change = false
 register_uninstaller = true

@@ -19,7 +19,7 @@ use unbound_platform::{
     TaskbarProgressState, TrayEvent, WindowBackdropMaterial, WindowConfig, WindowCornerPreference,
     WindowPosition, system_prefers_dark_mode,
 };
-use unbound_theme::ThemeKind;
+use unbound_theme::Token;
 use unbound_updater::UpdateCheckSummary;
 use unbound_widgets::{
     AlertDesc, BadgeDesc, ButtonDesc, ButtonSize, ButtonVariant, NAVIGATION_VIEW_SETTINGS_ID,
@@ -42,11 +42,12 @@ use crate::tray::{
     TRAY_MENU_SETTINGS, TRAY_MENU_SHOW_HIDE,
 };
 
-const WINDOW_WIDTH: u32 = 960;
-const WINDOW_HEIGHT: u32 = 640;
-const MIN_WINDOW_WIDTH: u32 = 760;
-const MIN_WINDOW_HEIGHT: u32 = 520;
-const TITLE_BAR_HEIGHT: f32 = 36.0;
+const WINDOW_WIDTH: u32 = 1000;
+const WINDOW_HEIGHT: u32 = 660;
+const MIN_WINDOW_WIDTH: u32 = 800;
+const MIN_WINDOW_HEIGHT: u32 = 540;
+const TITLE_BAR_HEIGHT: f32 = 38.0;
+const NAV_PANE_WIDTH: f32 = 248.0;
 
 const EVT_DRAIN: u64 = 1;
 const EVT_TRAY: u64 = 2;
@@ -102,6 +103,67 @@ pub struct LauncherWindowOptions {
 }
 
 #[derive(Debug, Clone)]
+enum GameStatusKind {
+    ReadyToInstall,
+    InstalledReady {
+        version: String,
+    },
+    Checking,
+    Verifying,
+    Updating,
+    Installing,
+    Running,
+    Uninstalled,
+    OfflineInstalled {
+        version: String,
+    },
+    OfflineNotInstalled,
+    UpToDate {
+        version: String,
+    },
+    CheckSkippedInstalled {
+        version: String,
+    },
+    UnreachableServer,
+    LauncherUpdateRequired {
+        game_version: String,
+        required_launcher_version: String,
+    },
+    UpdateAvailable {
+        target_version: String,
+        download_bytes: u64,
+        installed: bool,
+    },
+    TaskDone {
+        version: String,
+    },
+    TaskFailed,
+}
+
+#[derive(Debug, Clone)]
+enum DetailKind {
+    None,
+    Connecting,
+    DownloadBytes { downloaded: u64, total: Option<u64> },
+    DownloadSize(u64),
+    RestartingNotice,
+}
+
+#[derive(Debug, Clone)]
+enum LauncherStatusKind {
+    Ready,
+    Checking,
+    UpToDate,
+    UpdateAvailable {
+        target_version: String,
+        download_bytes: u64,
+    },
+    Downloading,
+    HandedOff,
+    Failed,
+}
+
+#[derive(Debug, Clone)]
 enum WorkerMessage {
     GameChecked {
         game_index: usize,
@@ -116,12 +178,13 @@ enum WorkerMessage {
     GameProgress {
         game_index: usize,
         ratio: f32,
-        detail: String,
+        downloaded_bytes: u64,
+        total_bytes: Option<u64>,
     },
     GameTaskDone {
         game_index: usize,
         install_state: GameInstallState,
-        message: String,
+        target_version: String,
     },
     GameTaskFailed {
         game_index: usize,
@@ -129,7 +192,8 @@ enum WorkerMessage {
     },
     LauncherProgress {
         ratio: f32,
-        detail: String,
+        downloaded_bytes: u64,
+        total_bytes: Option<u64>,
     },
     LauncherHandoffReady,
     LauncherUpdateFailed(String),
@@ -143,8 +207,8 @@ struct GameRuntimeState {
     checking: bool,
     busy: bool,
     progress: f32,
-    status_line: String,
-    detail_line: String,
+    status: GameStatusKind,
+    detail: DetailKind,
     error_message: Option<String>,
     release_notes: Option<String>,
 }
@@ -152,11 +216,11 @@ struct GameRuntimeState {
 impl GameRuntimeState {
     fn new(launcher_dir: &std::path::Path, config: ResolvedGameConfig) -> Self {
         let install_state = detect_game_install_state(launcher_dir, &config);
-        let status_line = match &install_state {
-            GameInstallState::NotInstalled => "Ready to download and install online.".to_owned(),
-            GameInstallState::Installed { version } => {
-                format!("Installed v{version}. Ready to play.")
-            }
+        let status = match &install_state {
+            GameInstallState::NotInstalled => GameStatusKind::ReadyToInstall,
+            GameInstallState::Installed { version } => GameStatusKind::InstalledReady {
+                version: version.clone(),
+            },
         };
         Self {
             config,
@@ -165,8 +229,8 @@ impl GameRuntimeState {
             checking: false,
             busy: false,
             progress: 0.0,
-            status_line,
-            detail_line: String::new(),
+            status,
+            detail: DetailKind::None,
             error_message: None,
             release_notes: None,
         }
@@ -192,6 +256,187 @@ impl GameRuntimeState {
     fn is_installed(&self) -> bool {
         matches!(self.install_state, GameInstallState::Installed { .. })
     }
+
+    fn format_status(&self, zh: bool) -> String {
+        match &self.status {
+            GameStatusKind::ReadyToInstall => {
+                if zh {
+                    "尚未安装，可在线下载并安装最新版本。".to_owned()
+                } else {
+                    "Ready to download and install online.".to_owned()
+                }
+            }
+            GameStatusKind::InstalledReady { version } => {
+                if zh {
+                    format!("已安装 v{version}，可直接启动。")
+                } else {
+                    format!("Installed v{version}. Ready to play.")
+                }
+            }
+            GameStatusKind::Checking => {
+                if zh {
+                    "正在检查版本更新…".to_owned()
+                } else {
+                    "Checking for updates...".to_owned()
+                }
+            }
+            GameStatusKind::Verifying => {
+                if zh {
+                    "正在校验并修复游戏文件…".to_owned()
+                } else {
+                    "Verifying and repairing game files...".to_owned()
+                }
+            }
+            GameStatusKind::Updating => {
+                if zh {
+                    "正在下载并应用游戏更新…".to_owned()
+                } else {
+                    "Downloading and applying game update...".to_owned()
+                }
+            }
+            GameStatusKind::Installing => {
+                if zh {
+                    "正在下载并安装游戏…".to_owned()
+                } else {
+                    "Downloading and installing game...".to_owned()
+                }
+            }
+            GameStatusKind::Running => {
+                if zh {
+                    "游戏正在运行中…".to_owned()
+                } else {
+                    "Game is running...".to_owned()
+                }
+            }
+            GameStatusKind::Uninstalled => {
+                if zh {
+                    "已卸载，可随时重新在线安装。".to_owned()
+                } else {
+                    "Uninstalled. Ready to install online.".to_owned()
+                }
+            }
+            GameStatusKind::OfflineInstalled { version } => {
+                if zh {
+                    format!("已安装 v{version}（离线模式）。")
+                } else {
+                    format!("Installed v{version} (offline mode).")
+                }
+            }
+            GameStatusKind::OfflineNotInstalled => {
+                if zh {
+                    "当前处于离线模式，联网后可下载安装。".to_owned()
+                } else {
+                    "Offline mode. Connect to download.".to_owned()
+                }
+            }
+            GameStatusKind::UpToDate { version } => {
+                if zh {
+                    format!("已是最新版本（v{version}），可直接启动。")
+                } else {
+                    format!("Up to date (v{version}). Ready to play.")
+                }
+            }
+            GameStatusKind::CheckSkippedInstalled { version } => {
+                if zh {
+                    format!("已安装 v{version}（已跳过远端更新检查）。")
+                } else {
+                    format!("Installed v{version} (check skipped).")
+                }
+            }
+            GameStatusKind::UnreachableServer => {
+                if zh {
+                    "暂时无法连接到更新服务器。".to_owned()
+                } else {
+                    "Unable to reach update server.".to_owned()
+                }
+            }
+            GameStatusKind::LauncherUpdateRequired {
+                game_version,
+                required_launcher_version,
+            } => {
+                if zh {
+                    format!(
+                        "游戏 v{game_version} 需要 Unbound Engine Hub v{required_launcher_version} 或更高版本。"
+                    )
+                } else {
+                    format!(
+                        "Game v{game_version} requires Hub v{required_launcher_version} or newer."
+                    )
+                }
+            }
+            GameStatusKind::UpdateAvailable {
+                target_version,
+                download_bytes,
+                installed,
+            } => {
+                let size = format_bytes(*download_bytes);
+                if *installed {
+                    if zh {
+                        format!("发现新版本 v{target_version}（下载大小 {size}）。")
+                    } else {
+                        format!("Update v{target_version} available ({size}).")
+                    }
+                } else if zh {
+                    format!("最新版本 v{target_version} 已就绪，可立即安装（{size}）。")
+                } else {
+                    format!("Latest v{target_version} ready to install ({size}).")
+                }
+            }
+            GameStatusKind::TaskDone { version } => {
+                if zh {
+                    format!("已就绪（v{version}），可直接启动。")
+                } else {
+                    format!("Ready (v{version}).")
+                }
+            }
+            GameStatusKind::TaskFailed => {
+                if zh {
+                    "操作失败（原有本地文件已完整保留）。".to_owned()
+                } else {
+                    "Operation failed (previous files kept intact).".to_owned()
+                }
+            }
+        }
+    }
+}
+
+fn format_detail(detail: &DetailKind, zh: bool) -> Option<String> {
+    match detail {
+        DetailKind::None => None,
+        DetailKind::Connecting => Some(if zh {
+            "正在连接发布服务器…".to_owned()
+        } else {
+            "Connecting to release server...".to_owned()
+        }),
+        DetailKind::DownloadBytes { downloaded, total } => {
+            let dl = format_bytes(*downloaded);
+            Some(if let Some(t) = total {
+                let tot = format_bytes(*t);
+                if zh {
+                    format!("已下载 {dl} / {tot}")
+                } else {
+                    format!("Downloaded {dl} / {tot}")
+                }
+            } else if zh {
+                format!("已下载 {dl}")
+            } else {
+                format!("Downloaded {dl}")
+            })
+        }
+        DetailKind::DownloadSize(bytes) => {
+            let size = format_bytes(*bytes);
+            Some(if zh {
+                format!("预计下载大小：{size}")
+            } else {
+                format!("Download size: {size}")
+            })
+        }
+        DetailKind::RestartingNotice => Some(if zh {
+            "更新包准备完成后将自动重启启动器。".to_owned()
+        } else {
+            "The Hub will restart automatically once staged.".to_owned()
+        }),
+    }
 }
 
 struct LauncherAppState {
@@ -203,8 +448,8 @@ struct LauncherAppState {
     launcher_checking: bool,
     launcher_updating: bool,
     launcher_progress: f32,
-    launcher_status: String,
-    launcher_detail: String,
+    launcher_status: LauncherStatusKind,
+    launcher_detail: DetailKind,
     launcher_error: Option<String>,
     launcher_update: Option<UpdateCheckSummary>,
     last_poll_at: Instant,
@@ -228,6 +473,64 @@ impl LauncherAppState {
                 .games
                 .iter()
                 .any(|g| g.has_game_update() || g.requires_launcher_update().is_some())
+    }
+
+    fn format_launcher_status(&self, zh: bool) -> String {
+        match &self.launcher_status {
+            LauncherStatusKind::Ready => {
+                if zh {
+                    format!("Unbound Engine Hub v{LAUNCHER_VERSION} 运行正常。")
+                } else {
+                    format!("Unbound Engine Hub v{LAUNCHER_VERSION}.")
+                }
+            }
+            LauncherStatusKind::Checking => {
+                if zh {
+                    "正在检查启动器更新…".to_owned()
+                } else {
+                    "Checking for Hub updates...".to_owned()
+                }
+            }
+            LauncherStatusKind::UpToDate => {
+                if zh {
+                    format!("Unbound Engine Hub v{LAUNCHER_VERSION} 已是最新版本。")
+                } else {
+                    format!("Unbound Engine Hub v{LAUNCHER_VERSION} is up to date.")
+                }
+            }
+            LauncherStatusKind::UpdateAvailable {
+                target_version,
+                download_bytes,
+            } => {
+                let size = format_bytes(*download_bytes);
+                if zh {
+                    format!("发现启动器新版本 v{target_version}（{size}）。")
+                } else {
+                    format!("Hub v{target_version} available ({size}).")
+                }
+            }
+            LauncherStatusKind::Downloading => {
+                if zh {
+                    "正在下载启动器更新…".to_owned()
+                } else {
+                    "Downloading Hub update...".to_owned()
+                }
+            }
+            LauncherStatusKind::HandedOff => {
+                if zh {
+                    "已交接至外部更新程序，正在重启…".to_owned()
+                } else {
+                    "Handed off to external updater. Restarting...".to_owned()
+                }
+            }
+            LauncherStatusKind::Failed => {
+                if zh {
+                    "启动器更新失败。".to_owned()
+                } else {
+                    "Hub update failed.".to_owned()
+                }
+            }
+        }
     }
 }
 
@@ -261,8 +564,17 @@ impl StandaloneLauncherApp {
             running_child: Arc::new(Mutex::new(None)),
             shutdown_flag: Arc::new(AtomicBool::new(false)),
             poll_interval,
-            last_content_rect: Rect::new(228.0, TITLE_BAR_HEIGHT, 732.0, 604.0),
+            last_content_rect: Rect::new(
+                NAV_PANE_WIDTH,
+                TITLE_BAR_HEIGHT,
+                (WINDOW_WIDTH as f32) - NAV_PANE_WIDTH,
+                (WINDOW_HEIGHT as f32) - TITLE_BAR_HEIGHT,
+            ),
         }
+    }
+
+    fn is_zh(&self) -> bool {
+        self.settings.locale.is_zh()
     }
 
     fn is_game_running(&self) -> bool {
@@ -273,30 +585,30 @@ impl StandaloneLauncherApp {
     }
 
     fn build_nav_desc(&self, state: &LauncherAppState) -> NavigationViewDesc {
+        let zh = self.is_zh();
+        let library_header = if zh { "应用与示例" } else { "Library" };
+        let updates_label = if zh { "更新" } else { "Updates" };
+        let settings_label = if zh { "设置" } else { "Settings" };
+
         let mut menu_items = vec![NavigationViewMenuItem::Header(
-            NavigationViewItemHeader::new("Library"),
+            NavigationViewItemHeader::new(library_header),
         )];
 
+        // 遵循 visual-restraint-and-badges 规范：侧边栏游戏条目不挂长词 info_badge，避免与名称重叠。
         for (idx, game) in state.games.iter().enumerate() {
-            let mut item = NavigationViewItem::new(NAV_GAME_BASE + idx as u64, &game.config.name)
+            let item = NavigationViewItem::new(NAV_GAME_BASE + idx as u64, &game.config.name)
                 .with_icon(FluentIcon::Play);
-            if state.running_game_index == Some(idx) {
-                item.info_badge = Some("Playing".to_owned());
-            } else if game.has_game_update() {
-                item.info_badge = Some(if game.is_installed() {
-                    "Update".to_owned()
-                } else {
-                    "Install".to_owned()
-                });
-            }
             menu_items.push(NavigationViewMenuItem::item(item));
         }
 
         let mut updates_item =
-            NavigationViewItem::new(NAV_UPDATES_ID, "Updates").with_icon(FluentIcon::Sync);
+            NavigationViewItem::new(NAV_UPDATES_ID, updates_label).with_icon(FluentIcon::Sync);
         if state.launcher_update.is_some() {
-            updates_item.info_badge = Some("New".to_owned());
+            updates_item.info_badge = Some("1".to_owned());
         }
+
+        let settings_item = NavigationViewItem::new(NAVIGATION_VIEW_SETTINGS_ID, settings_label)
+            .with_icon(FluentIcon::Settings);
 
         let nav_rect = Rect::new(
             0.0,
@@ -306,15 +618,20 @@ impl StandaloneLauncherApp {
         );
         let mut desc = NavigationViewDesc::new(nav_rect, menu_items).with_allow_reorder(false);
         desc.pane_display_mode = NavigationViewPaneDisplayMode::Left;
-        desc.open_pane_length = 228.0;
+        desc.open_pane_length = NAV_PANE_WIDTH;
         desc.is_pane_open = true;
-        desc.is_pane_toggle_button_visible = true;
+        // 关闭左上角汉堡折叠按钮，避免与自定义标题栏左上角应用标题发生视觉重叠。
+        desc.is_pane_toggle_button_visible = false;
         desc.is_back_button_visible = NavigationViewBackButtonVisible::Collapsed;
-        desc.is_settings_visible = true;
+        // 使用本地化 footer 条目承载设置入口，与框架设置页语言保持 100% 同步。
+        desc.is_settings_visible = false;
         desc.is_title_bar_auto_padding_enabled = false;
         desc.transparent_content = true;
         desc.selected_item_id = Some(state.selected_nav_id);
-        desc.footer_menu_items = vec![NavigationViewMenuItem::item(updates_item)];
+        desc.footer_menu_items = vec![
+            NavigationViewMenuItem::item(updates_item),
+            NavigationViewMenuItem::item(settings_item),
+        ];
         desc
     }
 
@@ -334,7 +651,7 @@ impl StandaloneLauncherApp {
         game.checking = true;
         if !background {
             game.error_message = None;
-            game.status_line = "Checking for updates...".to_owned();
+            game.status = GameStatusKind::Checking;
         }
 
         let launcher_dir = self.options.launcher_dir.clone();
@@ -370,7 +687,7 @@ impl StandaloneLauncherApp {
         }
         state.launcher_checking = true;
         state.launcher_error = None;
-        state.launcher_status = "Checking launcher updates...".to_owned();
+        state.launcher_status = LauncherStatusKind::Checking;
 
         let launcher_dir = self.options.launcher_dir.clone();
         let config = self.options.config.clone();
@@ -426,14 +743,14 @@ impl StandaloneLauncherApp {
         game.busy = true;
         game.progress = 0.0;
         game.error_message = None;
-        game.status_line = if force_verify_repair {
-            "Verifying and repairing game files...".to_owned()
+        game.status = if force_verify_repair {
+            GameStatusKind::Verifying
         } else if game.is_installed() {
-            "Downloading and applying game update...".to_owned()
+            GameStatusKind::Updating
         } else {
-            "Downloading and installing game...".to_owned()
+            GameStatusKind::Installing
         };
-        game.detail_line = "Connecting to release server...".to_owned();
+        game.detail = DetailKind::Connecting;
 
         ctx.push_window_command(WindowCommand::SetTaskbarProgress {
             completed: 0,
@@ -451,22 +768,14 @@ impl StandaloneLauncherApp {
             let q_prog = Arc::clone(&queue);
             let s_prog = sender.clone();
             let sink = Arc::new(move |snap: unbound_updater::UpdateProgressSnapshot| {
-                let detail = if let Some(total) = snap.total_bytes {
-                    format!(
-                        "Downloaded {} / {}",
-                        format_bytes(snap.downloaded_bytes),
-                        format_bytes(total)
-                    )
-                } else {
-                    format!("Downloaded {}", format_bytes(snap.downloaded_bytes))
-                };
                 q_prog
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .push_back(WorkerMessage::GameProgress {
                         game_index,
                         ratio: snap.progress.unwrap_or(0.0),
-                        detail,
+                        downloaded_bytes: snap.downloaded_bytes,
+                        total_bytes: snap.total_bytes,
                     });
                 if let Some(ref tx) = s_prog {
                     let _ = tx.send_custom(EVT_DRAIN, String::new());
@@ -485,7 +794,7 @@ impl StandaloneLauncherApp {
                     WorkerMessage::GameTaskDone {
                         game_index,
                         install_state,
-                        message: format!("Ready (v{}).", report.target_version),
+                        target_version: report.target_version,
                     }
                 }
                 Err(err) => WorkerMessage::GameTaskFailed {
@@ -511,8 +820,8 @@ impl StandaloneLauncherApp {
         state.launcher_updating = true;
         state.launcher_progress = 0.0;
         state.launcher_error = None;
-        state.launcher_status = "Downloading launcher update...".to_owned();
-        state.launcher_detail = "The launcher will restart automatically once staged.".to_owned();
+        state.launcher_status = LauncherStatusKind::Downloading;
+        state.launcher_detail = DetailKind::RestartingNotice;
 
         let launcher_dir = self.options.launcher_dir.clone();
         let config = self.options.config.clone();
@@ -524,21 +833,13 @@ impl StandaloneLauncherApp {
             let q_prog = Arc::clone(&queue);
             let s_prog = sender.clone();
             let sink = Arc::new(move |snap: unbound_updater::UpdateProgressSnapshot| {
-                let detail = if let Some(total) = snap.total_bytes {
-                    format!(
-                        "Downloaded {} / {}",
-                        format_bytes(snap.downloaded_bytes),
-                        format_bytes(total)
-                    )
-                } else {
-                    format!("Downloaded {}", format_bytes(snap.downloaded_bytes))
-                };
                 q_prog
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .push_back(WorkerMessage::LauncherProgress {
                         ratio: snap.progress.unwrap_or(0.0),
-                        detail,
+                        downloaded_bytes: snap.downloaded_bytes,
+                        total_bytes: snap.total_bytes,
                     });
                 if let Some(ref tx) = s_prog {
                     let _ = tx.send_custom(EVT_DRAIN, String::new());
@@ -582,7 +883,7 @@ impl StandaloneLauncherApp {
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((game_index, child));
                 state.running_game_index = Some(game_index);
                 game.error_message = None;
-                game.status_line = "Game is running...".to_owned();
+                game.status = GameStatusKind::Running;
             }
             Err(err) => {
                 game.error_message = Some(err.to_string());
@@ -605,8 +906,8 @@ impl StandaloneLauncherApp {
                 game.install_state = GameInstallState::NotInstalled;
                 game.check_outcome = None;
                 game.error_message = None;
-                game.status_line = "Uninstalled. Ready to install online.".to_owned();
-                game.detail_line.clear();
+                game.status = GameStatusKind::Uninstalled;
+                game.detail = DetailKind::None;
             }
             Err(err) => {
                 game.error_message = Some(err.to_string());
@@ -638,11 +939,11 @@ impl StandaloneLauncherApp {
             if let Some(game) = state.games.get_mut(idx) {
                 game.install_state =
                     detect_game_install_state(&self.options.launcher_dir, &game.config);
-                game.status_line = match &game.install_state {
-                    GameInstallState::Installed { version } => {
-                        format!("Installed v{version}. Ready to play.")
-                    }
-                    GameInstallState::NotInstalled => "Not installed.".to_owned(),
+                game.status = match &game.install_state {
+                    GameInstallState::Installed { version } => GameStatusKind::InstalledReady {
+                        version: version.clone(),
+                    },
+                    GameInstallState::NotInstalled => GameStatusKind::ReadyToInstall,
                 };
             }
             if let Some(ref mut tray) = self.tray {
@@ -655,13 +956,18 @@ impl StandaloneLauncherApp {
 
     fn refresh_tray_ui(&self, state: &LauncherAppState) {
         if let Some(ref tray) = self.tray {
+            let zh = self.is_zh();
             let primary_name = state
                 .games
                 .first()
                 .map_or("Game", |g| g.config.name.as_str());
             let has_update = state.any_update_available();
             let tooltip = if has_update {
-                "Unbound Engine Hub - Update available"
+                if zh {
+                    "Unbound Engine Hub - 有可用更新"
+                } else {
+                    "Unbound Engine Hub - Update available"
+                }
             } else {
                 "Unbound Engine Hub"
             };
@@ -770,30 +1076,36 @@ impl StandaloneLauncherApp {
                         game.install_state = install_state;
                         match &outcome {
                             FastCheckOutcome::Skipped => {
-                                game.status_line = match &game.install_state {
+                                game.status = match &game.install_state {
                                     GameInstallState::Installed { version } => {
-                                        format!("Installed v{version} (offline mode).")
+                                        GameStatusKind::OfflineInstalled {
+                                            version: version.clone(),
+                                        }
                                     }
                                     GameInstallState::NotInstalled => {
-                                        "Offline mode. Connect to download.".to_owned()
+                                        GameStatusKind::OfflineNotInstalled
                                     }
                                 };
                             }
                             FastCheckOutcome::UpToDate { current_version } => {
                                 game.error_message = None;
-                                game.status_line =
-                                    format!("Up to date (v{current_version}). Ready to play.");
+                                game.status = GameStatusKind::UpToDate {
+                                    version: current_version.clone(),
+                                };
+                                game.detail = DetailKind::None;
                             }
                             FastCheckOutcome::TimedOutOrOffline { reason } => {
                                 if !background {
                                     game.error_message = Some(reason.clone());
                                 }
-                                game.status_line = match &game.install_state {
+                                game.status = match &game.install_state {
                                     GameInstallState::Installed { version } => {
-                                        format!("Installed v{version} (check skipped).")
+                                        GameStatusKind::CheckSkippedInstalled {
+                                            version: version.clone(),
+                                        }
                                     }
                                     GameInstallState::NotInstalled => {
-                                        "Unable to reach update server.".to_owned()
+                                        GameStatusKind::UnreachableServer
                                     }
                                 };
                             }
@@ -803,36 +1115,30 @@ impl StandaloneLauncherApp {
                                 ..
                             } => {
                                 game.release_notes = game_summary.release_notes.clone();
-                                game.status_line = format!(
-                                    "Game v{} requires launcher v{} or newer.",
-                                    game_summary.target_version, required_launcher_version
-                                );
-                                game.detail_line = format!(
-                                    "Download size: {}",
-                                    format_bytes(game_summary.delta.download_bytes)
-                                );
+                                game.status = GameStatusKind::LauncherUpdateRequired {
+                                    game_version: game_summary.target_version.clone(),
+                                    required_launcher_version: required_launcher_version.clone(),
+                                };
+                                game.detail =
+                                    DetailKind::DownloadSize(game_summary.delta.download_bytes);
                             }
                             FastCheckOutcome::GameUpdateAvailable { summary, .. } => {
                                 game.error_message = None;
                                 game.release_notes = summary.release_notes.clone();
-                                if game.is_installed() {
-                                    game.status_line = format!(
-                                        "Update v{} available ({}).",
-                                        summary.target_version,
-                                        format_bytes(summary.delta.download_bytes)
-                                    );
+                                let installed = game.is_installed();
+                                game.status = GameStatusKind::UpdateAvailable {
+                                    target_version: summary.target_version.clone(),
+                                    download_bytes: summary.delta.download_bytes,
+                                    installed,
+                                };
+                                game.detail = DetailKind::None;
+                                if installed {
                                     notify_info = Some((
                                         game.config.id.clone(),
                                         game.config.name.clone(),
                                         summary.target_version.clone(),
                                         summary.delta.download_bytes,
                                     ));
-                                } else {
-                                    game.status_line = format!(
-                                        "Latest v{} ready to install ({}).",
-                                        summary.target_version,
-                                        format_bytes(summary.delta.download_bytes)
-                                    );
                                 }
                             }
                         }
@@ -849,14 +1155,12 @@ impl StandaloneLauncherApp {
                     state.launcher_checking = false;
                     state.launcher_error = error;
                     if let Some(ref s) = summary {
-                        state.launcher_status = format!(
-                            "Launcher v{} available ({}).",
-                            s.target_version,
-                            format_bytes(s.delta.download_bytes)
-                        );
+                        state.launcher_status = LauncherStatusKind::UpdateAvailable {
+                            target_version: s.target_version.clone(),
+                            download_bytes: s.delta.download_bytes,
+                        };
                     } else if state.launcher_error.is_none() {
-                        state.launcher_status =
-                            format!("Unbound Engine Hub v{LAUNCHER_VERSION} is up to date.");
+                        state.launcher_status = LauncherStatusKind::UpToDate;
                     }
                     state.launcher_update = summary;
                     self.refresh_tray_ui(state);
@@ -864,11 +1168,15 @@ impl StandaloneLauncherApp {
                 WorkerMessage::GameProgress {
                     game_index,
                     ratio,
-                    detail,
+                    downloaded_bytes,
+                    total_bytes,
                 } => {
                     if let Some(game) = state.games.get_mut(game_index) {
                         game.progress = ratio.clamp(0.0, 1.0);
-                        game.detail_line = detail;
+                        game.detail = DetailKind::DownloadBytes {
+                            downloaded: downloaded_bytes,
+                            total: total_bytes,
+                        };
                     }
                     ctx.push_window_command(WindowCommand::SetTaskbarProgress {
                         completed: (ratio.clamp(0.0, 1.0) * 100.0).round() as u64,
@@ -879,7 +1187,7 @@ impl StandaloneLauncherApp {
                 WorkerMessage::GameTaskDone {
                     game_index,
                     install_state,
-                    message,
+                    target_version,
                 } => {
                     if let Some(game) = state.games.get_mut(game_index) {
                         game.busy = false;
@@ -893,8 +1201,10 @@ impl StandaloneLauncherApp {
                             }
                             GameInstallState::NotInstalled => None,
                         };
-                        game.status_line = message;
-                        game.detail_line.clear();
+                        game.status = GameStatusKind::TaskDone {
+                            version: target_version,
+                        };
+                        game.detail = DetailKind::None;
                         game.error_message = None;
                     }
                     ctx.push_window_command(WindowCommand::SetTaskbarProgress {
@@ -908,8 +1218,7 @@ impl StandaloneLauncherApp {
                     if let Some(game) = state.games.get_mut(game_index) {
                         game.busy = false;
                         game.error_message = Some(error);
-                        game.status_line =
-                            "Operation failed (previous files kept intact).".to_owned();
+                        game.status = GameStatusKind::TaskFailed;
                     }
                     ctx.push_window_command(WindowCommand::SetTaskbarProgress {
                         completed: 0,
@@ -917,21 +1226,27 @@ impl StandaloneLauncherApp {
                         state: TaskbarProgressState::Error,
                     });
                 }
-                WorkerMessage::LauncherProgress { ratio, detail } => {
+                WorkerMessage::LauncherProgress {
+                    ratio,
+                    downloaded_bytes,
+                    total_bytes,
+                } => {
                     state.launcher_progress = ratio.clamp(0.0, 1.0);
-                    state.launcher_detail = detail;
+                    state.launcher_detail = DetailKind::DownloadBytes {
+                        downloaded: downloaded_bytes,
+                        total: total_bytes,
+                    };
                 }
                 WorkerMessage::LauncherHandoffReady => {
                     state.launcher_updating = false;
                     state.launcher_progress = 1.0;
-                    state.launcher_status =
-                        "Handed off to external updater. Restarting...".to_owned();
+                    state.launcher_status = LauncherStatusKind::HandedOff;
                     self.exit_launcher(ctx);
                 }
                 WorkerMessage::LauncherUpdateFailed(err) => {
                     state.launcher_updating = false;
                     state.launcher_error = Some(err);
-                    state.launcher_status = "Launcher update failed.".to_owned();
+                    state.launcher_status = LauncherStatusKind::Failed;
                 }
             }
         }
@@ -939,18 +1254,23 @@ impl StandaloneLauncherApp {
     }
 }
 
-fn draw_text(
-    ui: &mut ViewBuilder<'_>,
-    key: u64,
-    text: &str,
-    size: f32,
-    weight: u16,
-    color: [u8; 4],
-) {
+fn draw_text(ui: &mut ViewBuilder<'_>, key: u64, text: &str, size: f32, weight: u16, color: Token) {
     let mut desc = RichTextLineDesc::new(Rect::ZERO, text, Vec::new()).with_default_color(color);
     desc.base_style.font_size = size;
     desc.base_style.weight = weight;
     ui.rich_text_line(key, desc);
+}
+
+fn fluent_card(gap: f32, padding: f32) -> RawNodeDesc {
+    let mut card = RawNodeDesc::container()
+        .column()
+        .gap(gap)
+        .padding(Edges::all(padding))
+        .radius(8.0)
+        .fill_token(u32::from(Token::CARD_BG.raw()))
+        .border(u32::from(Token::CARD_BORDER.raw()), 1.0);
+    card.width = Dim::percent(100.0);
+    card
 }
 
 fn render_game_detail_page(
@@ -958,28 +1278,12 @@ fn render_game_detail_page(
     content_rect: Rect,
     game: &GameRuntimeState,
     is_running: bool,
-    is_dark: bool,
+    zh: bool,
 ) {
-    let text_primary = if is_dark {
-        [244, 244, 245, 255]
-    } else {
-        [24, 24, 27, 255]
-    };
-    let text_secondary = if is_dark {
-        [161, 161, 170, 255]
-    } else {
-        [82, 82, 91, 255]
-    };
-    let card_bg = if is_dark {
-        [32, 32, 38, 220]
-    } else {
-        [255, 255, 255, 220]
-    };
-
     let mut host_desc = RawNodeDesc::container()
         .column()
-        .gap(16.0)
-        .padding(Edges::all(28.0))
+        .gap(20.0)
+        .padding(Edges::all(32.0))
         .width(Dim::px(content_rect.size.x.max(0.0)))
         .height(Dim::px(content_rect.size.y.max(0.0)));
     host_desc.position = Position::Absolute as u8;
@@ -991,21 +1295,45 @@ fn render_game_detail_page(
     };
 
     let badge_label = if is_running {
-        "Running".to_owned()
+        if zh {
+            "运行中".to_owned()
+        } else {
+            "Running".to_owned()
+        }
     } else if game.busy {
-        "Updating...".to_owned()
+        if zh {
+            "处理中".to_owned()
+        } else {
+            "Updating".to_owned()
+        }
     } else if let Some(req_ver) = game.requires_launcher_update() {
-        format!("Needs Launcher v{req_ver}")
+        if zh {
+            format!("需 Hub v{req_ver}")
+        } else {
+            format!("Needs Hub v{req_ver}")
+        }
     } else if let Some(FastCheckOutcome::GameUpdateAvailable { summary, .. }) = &game.check_outcome
     {
         if game.is_installed() {
-            format!("Update v{}", summary.target_version)
+            if zh {
+                format!("可更新 v{}", summary.target_version)
+            } else {
+                format!("Update v{}", summary.target_version)
+            }
+        } else if zh {
+            format!("v{} 可安装", summary.target_version)
         } else {
-            format!("v{} Online", summary.target_version)
+            format!("v{} Available", summary.target_version)
         }
     } else {
         match &game.install_state {
-            GameInstallState::NotInstalled => "Not Installed".to_owned(),
+            GameInstallState::NotInstalled => {
+                if zh {
+                    "未安装".to_owned()
+                } else {
+                    "Not Installed".to_owned()
+                }
+            }
             GameInstallState::Installed { version } => format!("v{version}"),
         }
     };
@@ -1016,9 +1344,9 @@ fn render_game_detail_page(
                 hv,
                 keys::TITLE_TEXT,
                 &game.config.name,
-                26.0,
-                700,
-                text_primary,
+                28.0,
+                600,
+                Token::TEXT_PRIMARY,
             );
             hv.badge(keys::STATUS_BADGE, BadgeDesc::tag(badge_label));
         });
@@ -1030,32 +1358,29 @@ fn render_game_detail_page(
                 &game.config.description,
                 14.0,
                 400,
-                text_secondary,
+                Token::TEXT_SECONDARY,
             );
         }
 
-        draw_text(
-            v,
-            keys::PATH_TEXT,
-            &format!("Install folder: {}", game.config.game_dir.display()),
-            12.0,
-            400,
-            text_secondary,
-        );
-
         v.row_center(keys::ACTION_ROW, 10.0, |av| {
             let primary_label = if is_running {
-                "Running...".to_owned()
+                if zh { "运行中…" } else { "Running..." }
             } else if game.busy {
-                "Working...".to_owned()
+                if zh { "处理中…" } else { "Working..." }
             } else if game.requires_launcher_update().is_some() {
-                "Update Launcher".to_owned()
+                if zh { "更新启动器" } else { "Update Hub" }
             } else if !game.is_installed() {
-                "Install Game".to_owned()
+                if zh { "立即安装" } else { "Install" }
             } else if game.has_game_update() {
-                "Update & Play".to_owned()
+                if zh {
+                    "更新并启动"
+                } else {
+                    "Update & Play"
+                }
+            } else if zh {
+                "开始游玩"
             } else {
-                "Play".to_owned()
+                "Play"
             };
 
             let mut primary_btn = ButtonDesc::new(Rect::ZERO, primary_label)
@@ -1071,16 +1396,26 @@ fn render_game_detail_page(
                 && !game.busy
                 && (game.has_game_update() || game.requires_launcher_update().is_some())
             {
+                let sec_label = if zh {
+                    "直接启动当前版本"
+                } else {
+                    "Launch Current"
+                };
                 av.button(
                     keys::BTN_SECONDARY,
-                    ButtonDesc::new(Rect::ZERO, "Launch Current")
+                    ButtonDesc::new(Rect::ZERO, sec_label)
                         .with_variant(ButtonVariant::Secondary)
                         .with_size(ButtonSize::Lg),
                 );
             } else if !game.busy {
+                let sec_label = if zh {
+                    "检查更新"
+                } else {
+                    "Check for Updates"
+                };
                 av.button(
                     keys::BTN_SECONDARY,
-                    ButtonDesc::new(Rect::ZERO, "Check for Updates")
+                    ButtonDesc::new(Rect::ZERO, sec_label)
                         .with_variant(ButtonVariant::Secondary)
                         .with_size(ButtonSize::Lg),
                 );
@@ -1091,50 +1426,57 @@ fn render_game_detail_page(
             v.row_center(keys::TOOL_ROW, 8.0, |tv| {
                 tv.button(
                     keys::BTN_VERIFY,
-                    ButtonDesc::new(Rect::ZERO, "Verify & Repair")
-                        .with_variant(ButtonVariant::Subtle)
-                        .with_size(ButtonSize::Sm),
+                    ButtonDesc::new(
+                        Rect::ZERO,
+                        if zh {
+                            "校验与修复"
+                        } else {
+                            "Verify & Repair"
+                        },
+                    )
+                    .with_variant(ButtonVariant::Subtle)
+                    .with_size(ButtonSize::Sm),
                 );
                 tv.button(
                     keys::BTN_OPEN_FOLDER,
-                    ButtonDesc::new(Rect::ZERO, "Open Folder")
+                    ButtonDesc::new(Rect::ZERO, if zh { "打开目录" } else { "Open Folder" })
                         .with_variant(ButtonVariant::Subtle)
                         .with_size(ButtonSize::Sm),
                 );
                 tv.button(
                     keys::BTN_UNINSTALL,
-                    ButtonDesc::new(Rect::ZERO, "Uninstall")
+                    ButtonDesc::new(Rect::ZERO, if zh { "卸载" } else { "Uninstall" })
                         .with_variant(ButtonVariant::Subtle)
                         .with_size(ButtonSize::Sm),
                 );
             });
         }
 
-        let mut progress_panel = RawNodeDesc::container()
-            .column()
-            .gap(8.0)
-            .padding(Edges::all(16.0))
-            .radius(8.0)
-            .fill_rgba(card_bg);
-        progress_panel.width = Dim::percent(100.0);
+        let status_text = game.format_status(zh);
+        let detail_text = format_detail(&game.detail, zh);
+        let path_text = if zh {
+            format!("安装目录：{}", game.config.game_dir.display())
+        } else {
+            format!("Install folder: {}", game.config.game_dir.display())
+        };
 
-        v.container(keys::PROGRESS_PANEL, progress_panel, |pv| {
+        v.container(keys::PROGRESS_PANEL, fluent_card(10.0, 20.0), |pv| {
             draw_text(
                 pv,
                 keys::PROGRESS_STATUS,
-                &game.status_line,
+                &status_text,
                 14.0,
-                500,
-                text_primary,
+                600,
+                Token::TEXT_PRIMARY,
             );
-            if !game.detail_line.is_empty() {
+            if let Some(ref detail) = detail_text {
                 draw_text(
                     pv,
                     keys::PROGRESS_DETAIL,
-                    &game.detail_line,
+                    detail,
                     12.0,
                     400,
-                    text_secondary,
+                    Token::TEXT_SECONDARY,
                 );
             }
             if game.busy {
@@ -1143,6 +1485,14 @@ fn render_game_detail_page(
                     ProgressDesc::new(Rect::ZERO).value(game.progress),
                 );
             }
+            draw_text(
+                pv,
+                keys::PATH_TEXT,
+                &path_text,
+                12.0,
+                400,
+                Token::TEXT_SECONDARY,
+            );
         });
 
         if let Some(ref err) = game.error_message {
@@ -1155,30 +1505,23 @@ fn render_game_detail_page(
         if let Some(ref notes) = game.release_notes {
             let trimmed = notes.trim();
             if !trimmed.is_empty() {
-                let mut notes_card = RawNodeDesc::container()
-                    .column()
-                    .gap(6.0)
-                    .padding(Edges::all(16.0))
-                    .radius(8.0)
-                    .fill_rgba(card_bg);
-                notes_card.width = Dim::percent(100.0);
-                v.container(keys::NOTES_CARD, notes_card, |nv| {
+                v.container(keys::NOTES_CARD, fluent_card(8.0, 20.0), |nv| {
                     draw_text(
                         nv,
                         keys::NOTES_HEADER,
-                        "Release Notes",
+                        if zh { "更新说明" } else { "Release Notes" },
                         14.0,
                         600,
-                        text_primary,
+                        Token::TEXT_PRIMARY,
                     );
                     for (idx, line) in trimmed.lines().take(12).enumerate() {
                         draw_text(
                             nv,
                             keys::NOTES_LINE_BASE + idx as u64,
                             line,
-                            12.5,
+                            12.0,
                             400,
-                            text_secondary,
+                            Token::TEXT_SECONDARY,
                         );
                     }
                 });
@@ -1192,28 +1535,12 @@ fn render_launcher_updates_page(
     content_rect: Rect,
     state: &LauncherAppState,
     poll_interval_minutes: u64,
-    is_dark: bool,
+    zh: bool,
 ) {
-    let text_primary = if is_dark {
-        [244, 244, 245, 255]
-    } else {
-        [24, 24, 27, 255]
-    };
-    let text_secondary = if is_dark {
-        [161, 161, 170, 255]
-    } else {
-        [82, 82, 91, 255]
-    };
-    let card_bg = if is_dark {
-        [32, 32, 38, 220]
-    } else {
-        [255, 255, 255, 220]
-    };
-
     let mut host_desc = RawNodeDesc::container()
         .column()
-        .gap(16.0)
-        .padding(Edges::all(28.0))
+        .gap(20.0)
+        .padding(Edges::all(32.0))
         .width(Dim::px(content_rect.size.x.max(0.0)))
         .height(Dim::px(content_rect.size.y.max(0.0)));
     host_desc.position = Position::Absolute as u8;
@@ -1225,62 +1552,73 @@ fn render_launcher_updates_page(
     };
 
     let poll_label = if poll_interval_minutes == 0 {
-        "Background update polling: Disabled".to_owned()
+        if zh {
+            "后台更新轮询：已关闭".to_owned()
+        } else {
+            "Background update polling: Disabled".to_owned()
+        }
+    } else if zh {
+        format!("后台更新轮询：每 {poll_interval_minutes} 分钟（托盘驻留生效）")
     } else {
         format!("Background update polling: Every {poll_interval_minutes} minutes (tray active)")
     };
+
+    let version_label = if zh {
+        format!("当前版本：Unbound Engine Hub v{LAUNCHER_VERSION}")
+    } else {
+        format!("Current version: Unbound Engine Hub v{LAUNCHER_VERSION}")
+    };
+
+    let status_text = state.format_launcher_status(zh);
+    let detail_text = format_detail(&state.launcher_detail, zh);
 
     view.container(keys::CONTENT_HOST, host_desc, |v| {
         draw_text(
             v,
             keys::TITLE_TEXT,
-            "Launcher & Game Updates",
-            24.0,
-            700,
-            text_primary,
-        );
-        draw_text(
-            v,
-            keys::LAUNCHER_VERSION_TEXT,
-            &format!("Unbound Engine Hub version: v{LAUNCHER_VERSION}"),
-            14.0,
-            500,
-            text_primary,
-        );
-        draw_text(
-            v,
-            keys::LAUNCHER_POLL_TEXT,
-            &poll_label,
-            13.0,
-            400,
-            text_secondary,
+            if zh {
+                "更新中心"
+            } else {
+                "Hub & Game Updates"
+            },
+            28.0,
+            600,
+            Token::TEXT_PRIMARY,
         );
 
-        let mut panel = RawNodeDesc::container()
-            .column()
-            .gap(10.0)
-            .padding(Edges::all(16.0))
-            .radius(8.0)
-            .fill_rgba(card_bg);
-        panel.width = Dim::percent(100.0);
-
-        v.container(keys::PROGRESS_PANEL, panel, |pv| {
+        v.container(keys::PROGRESS_PANEL, fluent_card(10.0, 20.0), |pv| {
+            draw_text(
+                pv,
+                keys::LAUNCHER_VERSION_TEXT,
+                &version_label,
+                14.0,
+                600,
+                Token::TEXT_PRIMARY,
+            );
+            draw_text(
+                pv,
+                keys::LAUNCHER_POLL_TEXT,
+                &poll_label,
+                12.0,
+                400,
+                Token::TEXT_SECONDARY,
+            );
             draw_text(
                 pv,
                 keys::LAUNCHER_STATUS_TEXT,
-                &state.launcher_status,
+                &status_text,
                 14.0,
-                500,
-                text_primary,
+                400,
+                Token::TEXT_PRIMARY,
             );
-            if !state.launcher_detail.is_empty() {
+            if let Some(ref detail) = detail_text {
                 draw_text(
                     pv,
                     keys::PROGRESS_DETAIL,
-                    &state.launcher_detail,
+                    detail,
                     12.0,
                     400,
-                    text_secondary,
+                    Token::TEXT_SECONDARY,
                 );
             }
             if state.launcher_updating {
@@ -1292,9 +1630,16 @@ fn render_launcher_updates_page(
         });
 
         v.row_center(keys::ACTION_ROW, 10.0, |av| {
-            let mut check_btn = ButtonDesc::new(Rect::ZERO, "Check All Updates")
-                .with_variant(ButtonVariant::Secondary)
-                .with_size(ButtonSize::Md);
+            let mut check_btn = ButtonDesc::new(
+                Rect::ZERO,
+                if zh {
+                    "检查全部更新"
+                } else {
+                    "Check All Updates"
+                },
+            )
+            .with_variant(ButtonVariant::Secondary)
+            .with_size(ButtonSize::Md);
             if state.launcher_checking || state.launcher_updating {
                 check_btn.loading = true;
             }
@@ -1303,9 +1648,16 @@ fn render_launcher_updates_page(
             if state.launcher_update.is_some() && !state.launcher_updating {
                 av.button(
                     keys::BTN_UPDATE_LAUNCHER,
-                    ButtonDesc::new(Rect::ZERO, "Update Launcher Now")
-                        .with_variant(ButtonVariant::Primary)
-                        .with_size(ButtonSize::Md),
+                    ButtonDesc::new(
+                        Rect::ZERO,
+                        if zh {
+                            "立即更新启动器"
+                        } else {
+                            "Update Hub Now"
+                        },
+                    )
+                    .with_variant(ButtonVariant::Primary)
+                    .with_size(ButtonSize::Md),
                 );
             }
         });
@@ -1376,8 +1728,8 @@ impl Application for StandaloneLauncherApp {
             launcher_checking: false,
             launcher_updating: false,
             launcher_progress: 0.0,
-            launcher_status: format!("Unbound Engine Hub v{LAUNCHER_VERSION}."),
-            launcher_detail: String::new(),
+            launcher_status: LauncherStatusKind::Ready,
+            launcher_detail: DetailKind::None,
             launcher_error: None,
             launcher_update: None,
             last_poll_at: Instant::now(),
@@ -1403,7 +1755,7 @@ impl Application for StandaloneLauncherApp {
     ) -> EventOutcome {
         let mut dirty = false;
 
-        // 同步侧边栏 NavigationView 的选中项变化（含内置底部 Settings 按钮）。
+        // 同步侧边栏 NavigationView 的选中项变化（含底部 Updates 与 Settings 条目）。
         let nav_selected = ctx
             .state_store()
             .get::<NavigationViewState>(keys::NAV_VIEW)
@@ -1457,6 +1809,7 @@ impl Application for StandaloneLauncherApp {
                     if let Some(ref tray) = self.tray {
                         tray.sync_theme(self.settings.effective_theme());
                     }
+                    self.refresh_tray_ui(state);
                     dirty = true;
                 } else {
                     match node {
@@ -1559,16 +1912,17 @@ impl Application for StandaloneLauncherApp {
     }
 
     fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
-        let is_dark = matches!(self.settings.effective_theme(), ThemeKind::Dark);
+        let zh = self.is_zh();
 
-        // 1. 顶部无边框自定义标题栏。
+        // 1. 顶部无边框自定义标题栏（与侧边栏平滑衔接，无底部硬分割线）。
         let title_bar = TitleBarDesc::new("Unbound Engine Hub")
+            .subtitle(format!("v{LAUNCHER_VERSION}"))
             .height(TITLE_BAR_HEIGHT)
             .show_title(true)
             .show_minimize(true)
             .show_maximize(true)
             .show_close(true)
-            .show_bottom_divider(true)
+            .show_bottom_divider(false)
             .backdrop_mode(TitleBarBackdropMode::Transparent);
         let title_host = RawNodeDesc::container()
             .absolute()
@@ -1579,7 +1933,7 @@ impl Application for StandaloneLauncherApp {
             bar.title_bar_with(title_bar);
         });
 
-        // 2. 框架标准侧边栏 NavigationView（左侧游戏库 + 底部 Updates + 内置 Settings）。
+        // 2. 框架标准侧边栏 NavigationView（左侧应用与示例库 + 底部更新与设置）。
         let nav_desc = self.build_nav_desc(state);
         let nav_state = NavigationViewState {
             selected_item_id: Some(state.selected_nav_id),
@@ -1600,7 +1954,7 @@ impl Application for StandaloneLauncherApp {
                 content_rect,
                 state,
                 self.options.config.ui.poll_interval_minutes,
-                is_dark,
+                zh,
             );
         } else if let Some(idx) = state.selected_game_index()
             && let Some(game) = state.games.get(idx)
@@ -1610,7 +1964,7 @@ impl Application for StandaloneLauncherApp {
                 content_rect,
                 game,
                 state.running_game_index == Some(idx),
-                is_dark,
+                zh,
             );
         }
     }

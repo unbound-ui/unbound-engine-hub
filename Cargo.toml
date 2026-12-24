@@ -1,6 +1,6 @@
 [package]
 name = "unbound-engine-hub"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "Unbound Engine Hub — Epic/Unity Hub style desktop launcher for Unbound Engine demos, online incremental delivery, settings, and system tray."
