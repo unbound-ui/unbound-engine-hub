@@ -32,7 +32,7 @@ schema_version = 1
 
 [[upstreams]]
 repo = "unbound-ui/unbound-ui"
-pinned_rev = "6f020a9b"
+pinned_rev = "7b6f5e01ce605d924cfaf967682ac3ce3800191e"
 
 [[upstreams]]
 repo = "unbound-ui/unbound-updater"
