@@ -1,4 +1,5 @@
 //! 独立完整游戏启动器 GUI（基于 `unbound-ui`：Mica 无边框窗口 + 侧边栏导航 + 框架内置设置 + 系统托盘与后台轮询）。
+// lang-allow: 界面包含中英双语本地化文案以与 unbound-ui 内置设置页语言保持实时同步
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
