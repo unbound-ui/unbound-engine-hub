@@ -331,22 +331,31 @@ jobs:
           $installDir = Join-Path $env:RUNNER_TEMP "unbound-engine-hub-e2e"
           if (Test-Path $installDir) { Remove-Item -Recurse -Force $installDir }
 
-          & $setup --silent --dir $installDir --no-desktop-shortcut
-          if ($LASTEXITCODE -ne 0) { throw "静默安装失败，退出码: $LASTEXITCODE" }
+          $installProc = Start-Process -FilePath $setup `
+            -ArgumentList @("--silent", "--dir", $installDir, "--no-desktop-shortcut") `
+            -Wait -PassThru
+          if ($installProc.ExitCode -ne 0) { throw "静默安装失败，退出码: $($installProc.ExitCode)" }
 
           $hubExe = Join-Path $installDir "unbound-engine-hub.exe"
           $helperExe = Join-Path $installDir "unbound-updater-helper.exe"
           if (-not (Test-Path $hubExe)) { throw "未找到已安装的 unbound-engine-hub.exe" }
           if (-not (Test-Path $helperExe)) { throw "未找到已安装的 unbound-updater-helper.exe" }
 
-          $verOut = & $hubExe --version
-          if ($LASTEXITCODE -ne 0) { throw "Hub --version 探针失败" }
+          $verLog = Join-Path $env:RUNNER_TEMP "hub-version.txt"
+          $verProc = Start-Process -FilePath $hubExe `
+            -ArgumentList @("--version") `
+            -RedirectStandardOutput $verLog `
+            -Wait -PassThru
+          if ($verProc.ExitCode -ne 0) { throw "Hub --version 探针失败，退出码: $($verProc.ExitCode)" }
+          $verOut = (Get-Content -Path $verLog -Raw).Trim()
           Write-Host "Installed Hub version: $verOut"
 
           $uninstaller = Join-Path $installDir "uninstall.exe"
           if (Test-Path $uninstaller) {
-            & $uninstaller --uninstall --dir $installDir --silent
-            if ($LASTEXITCODE -ne 0) { throw "静默卸载失败，退出码: $LASTEXITCODE" }
+            $uninstProc = Start-Process -FilePath $uninstaller `
+              -ArgumentList @("--uninstall", "--dir", $installDir, "--silent") `
+              -Wait -PassThru
+            if ($uninstProc.ExitCode -ne 0) { throw "静默卸载失败，退出码: $($uninstProc.ExitCode)" }
           }
 
       - name: 上传全部发版产物至 GitHub Release（非演练模式）
