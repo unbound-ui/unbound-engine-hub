@@ -1,0 +1,31 @@
+# 【定时全量巡检】每 30 分钟巡检默认分支：先用 5 秒轻量哨兵比对 HEAD 与绿灯水位线 CI_FULL_GREEN_SHA，无新提交立即零开销退出；有新提交时并行跑完全部分区、分片与重型/GUI/E2E 测试，失败自动维护 ci:main-red 回归追踪 Issue。
+name: 定时全量巡检
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "忽略绿灯水位线强制执行全量巡检"
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+  actions: write
+
+jobs:
+  sweep:
+    uses: pengjiaxusz/pengj-templates/.github/workflows/scheduled-full-sweep-reusable.yml@main
+    with:
+      project_slug: unbound-engine-hub
+      submodules: false
+      force: ${{ inputs.force || false }}
+    secrets: inherit

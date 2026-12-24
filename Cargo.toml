@@ -1,0 +1,65 @@
+[package]
+name = "unbound-engine-hub"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Unbound Engine Hub — Epic/Unity Hub style desktop launcher for Unbound Engine demos, online incremental delivery, settings, and system tray."
+
+[[bin]]
+name = "unbound-engine-hub"
+path = "src/main.rs"
+
+[features]
+default = ["gui"]
+gui = [
+    "dep:unbound-abi",
+    "dep:unbound-app",
+    "dep:unbound-icons",
+    "dep:unbound-math",
+    "dep:unbound-platform",
+    "dep:unbound-settings",
+    "dep:unbound-settings-core",
+    "dep:unbound-theme",
+    "dep:unbound-ui",
+    "dep:unbound-widgets",
+]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+thiserror = "2"
+unbound-updater = { git = "https://github.com/unbound-ui/unbound-updater.git", rev = "29948eef06c7917e2a224afb2d5f2f21ae24ac9e" }
+unbound-updater-core = { git = "https://github.com/unbound-ui/unbound-updater.git", rev = "29948eef06c7917e2a224afb2d5f2f21ae24ac9e" }
+unbound-abi = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "6f020a9b", optional = true }
+unbound-app = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "6f020a9b", optional = true }
+unbound-icons = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "6f020a9b", optional = true }
+unbound-math = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "6f020a9b", optional = true }
+unbound-platform = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "6f020a9b", optional = true }
+unbound-settings = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "6f020a9b", optional = true }
+unbound-settings-core = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "6f020a9b", optional = true }
+unbound-theme = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "6f020a9b", optional = true }
+unbound-ui = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "6f020a9b", optional = true }
+unbound-widgets = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "6f020a9b", optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.cargo]
+unused_dependencies = "allow"
+
+[profile.dev]
+debug = "line-tables-only"
+opt-level = 0
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = 0
+
+[profile.test]
+debug = "line-tables-only"
+opt-level = 0
+
+[profile.test.package."*"]
+opt-level = 2
+debug = 0

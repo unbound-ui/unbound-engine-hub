@@ -1,0 +1,14 @@
+# .pengj-templates/auto-release.toml —— 定时自动发版策略配置
+
+[release]
+tag_prefix = "v"
+
+[release.auto]
+enabled = true
+gate = "head"
+min_commits = 1
+max_wait_minutes = 30
+quiet_minutes = 5
+cooldown_minutes = 15
+prerelease = false
+ignore_paths = ["docs/**", "*.md", ".agents/**", ".github/**"]

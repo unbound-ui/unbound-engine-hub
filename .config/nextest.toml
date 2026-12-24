@@ -1,0 +1,37 @@
+# PENGJ_TEMPLATE_START
+# .config/nextest.toml —— cargo-nextest 基线配置
+#
+# 【本块由模板托管】update 只替换 START/END 之间的说明，块以下的配置归项目所有，永不被覆盖。
+#
+# 预置配置档（profile）：
+#   default —— 本地开发：开启 fail-fast，单测超过 30s 告警（4 个周期后强制终止）。
+#   fast    —— Agent 内循环极速迭代：开启 fail-fast，15s 慢测告警，仅输出失败与慢测。
+#   pr      —— PR 快测门禁（`just test-pr`）：继承 `fast` 并按命名契约跳过 `slow_` / `gui_` / `e2e_`
+#             重型用例（本次 PR 新增或修改的测试文件仍会由 CLI 以 `default` 档显式放行）。
+#   ci      —— 全量 CI / 定时全量巡检（`--profile ci`）：关闭 fail-fast 跑全量，60s 慢测周期，精简输出。
+#
+# 项目自定义提示：可在下方按需追加自定义 `test-groups`（例如 GPU/Vulkan 互斥组：`max-threads = 1`），
+# 或在 `[profile.pr]` 的 `default-filter` 中叠加项目存量慢测过滤规则。
+# PENGJ_TEMPLATE_END
+
+[profile.default]
+fail-fast = true
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+[profile.fast]
+inherits = "default"
+fail-fast = true
+slow-timeout = { period = "15s", terminate-after = 4 }
+status-level = "fail"
+final-status-level = "slow"
+
+[profile.pr]
+inherits = "fast"
+default-filter = "not test(/(^|::)(slow_|gui_|e2e_)/)"
+
+[profile.ci]
+fail-fast = false
+retries = 0
+slow-timeout = { period = "60s", terminate-after = 3 }
+status-level = "slow"
+final-status-level = "flaky"

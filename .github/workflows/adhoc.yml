@@ -1,0 +1,66 @@
+name: Ad-hoc 临时运行
+
+# 薄调用壳：用于轻量远程 Ad-hoc / Prototype 临时执行，只读复用主干缓存且使用独立并发组。
+on:
+  workflow_dispatch:
+    inputs:
+      cmd:
+        description: "远程执行的命令内容（经 env: ADHOC_CMD 传递，不直接插值）"
+        required: true
+        type: string
+      runner:
+        description: "GitHub-hosted Runner 标签（如 ubuntu-24.04、windows-latest）"
+        required: false
+        type: string
+        default: "ubuntu-24.04"
+      rust_toolchain:
+        description: "Rust 工具链覆盖（留空自动解析 rust-toolchain.toml，无则回退 stable）"
+        required: false
+        type: string
+        default: ""
+      setup_rust:
+        description: "是否准备 Rust 工具链与只读缓存（auto 按仓库自动探测）"
+        required: false
+        type: choice
+        default: "auto"
+        options:
+          - auto
+          - "true"
+          - "false"
+      extra_apt_packages:
+        description: "Linux Runner 额外安装的 apt 系统依赖（空格分隔）"
+        required: false
+        type: string
+        default: ""
+      upload_paths:
+        description: "可选：待回传产物的仓库内相对路径（逗号分隔，保留 1 天）"
+        required: false
+        type: string
+        default: ""
+      timeout_minutes:
+        description: "超时分钟数（默认 20）"
+        required: false
+        type: string
+        default: "20"
+
+# 每次 Ad-hoc 运行使用独立并发组，互不取消，也绝不打断常规 PR CI。
+concurrency:
+  group: adhoc-${{ github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  adhoc:
+    uses: pengjiaxusz/pengj-templates/.github/workflows/adhoc-run-reusable.yml@main
+    with:
+      cmd: ${{ inputs.cmd }}
+      runner: ${{ inputs.runner || 'ubuntu-24.04' }}
+      project_slug: unbound-engine-hub
+      rust_toolchain: ${{ inputs.rust_toolchain || '' }}
+      submodules: false
+      setup_rust: ${{ inputs.setup_rust || 'auto' }}
+      extra_apt_packages: ${{ inputs.extra_apt_packages || '' }}
+      upload_paths: ${{ inputs.upload_paths || '' }}
+      timeout_minutes: ${{ fromJSON(inputs.timeout_minutes || '20') }}

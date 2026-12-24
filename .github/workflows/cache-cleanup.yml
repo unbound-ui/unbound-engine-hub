@@ -1,0 +1,25 @@
+name: 清理过期 CI 缓存
+
+# 薄调用壳：将过期 PR 缓存清理与 7 天废弃前缀 TTL 淘汰委托给上游可复用工作流统一维护。
+on:
+  schedule:
+    # 每周一 03:00 UTC 清理过期 PR 缓存与废弃前缀缓存，防止 10 GiB 仓库缓存配额被占满
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "演习模式：仅打印待清理列表，不实际删除"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  actions: write
+
+jobs:
+  cleanup-pr-caches:
+    uses: pengjiaxusz/pengj-templates/.github/workflows/cache-cleanup-reusable.yml@main
+    with:
+      pr_ttl_days: 3
+      stale_ttl_days: 7
+      dry_run: ${{ inputs.dry_run || false }}

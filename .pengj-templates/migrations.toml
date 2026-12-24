@@ -1,0 +1,9 @@
+schema_version = 1
+
+[[upstreams]]
+repo = "unbound-ui/unbound-ui"
+pinned_rev = "6f020a9b"
+
+[[upstreams]]
+repo = "unbound-ui/unbound-updater"
+pinned_rev = "29948eef06c7917e2a224afb2d5f2f21ae24ac9e"

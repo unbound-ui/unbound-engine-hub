@@ -1,0 +1,369 @@
+name: 手动发版流水线
+
+# 负责构建 Unbound Engine Hub Windows x64 桌面客户端、独立安装包与自更新清单：
+# 1. 拉取并 SHA-256 校验固定版本 `unbound-installer` 工具链（cli / installer / updater-helper）；
+# 2. 构建 `unbound-engine-hub --release` 并打包 `unbound-engine-hub-setup-windows-x64.exe`；
+# 3. 通过 `unbound-updater pack-manifest` 生成 Hub 自更新清单 `update-manifest-windows-x64.json`；
+# 4. 在 Windows 真机运行静默安装、快捷方式/回执校验、版本探针与静默卸载 E2E 硬门禁；
+# 5. 上传全部产物与 `SHA256SUMS.txt` 至 GitHub Release。
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "目标发布标签（如 v0.1.0；填 auto 自动计算下一个补丁版本）"
+        required: false
+        type: string
+        default: "auto"
+      target_ref:
+        description: "可选目标分支或提交（留空默认当前触发分支）"
+        required: false
+        type: string
+        default: ""
+      prerelease:
+        description: "是否标记为预发布版本"
+        required: false
+        type: boolean
+        default: false
+      draft:
+        description: "是否以草稿（Draft）发布"
+        required: false
+        type: boolean
+        default: false
+      dry_run:
+        description: "演练模式（仅构建校验与上传 Artifact，不创建 Tag/Release）"
+        required: false
+        type: boolean
+        default: false
+  push:
+    tags:
+      - "v*"
+
+concurrency:
+  group: release-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  prepare-release:
+    name: 解析发版参数与创建 Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag_name: ${{ steps.resolve.outputs.tag_name }}
+      version: ${{ steps.resolve.outputs.version }}
+      is_prerelease: ${{ steps.resolve.outputs.is_prerelease }}
+      is_draft: ${{ steps.resolve.outputs.is_draft }}
+      is_dry_run: ${{ steps.resolve.outputs.is_dry_run }}
+      checkout_ref: ${{ steps.resolve.outputs.checkout_ref }}
+      artifact_name: ${{ steps.resolve.outputs.artifact_name }}
+    steps:
+      - name: 解析并校验发版参数
+        id: resolve
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag_name }}
+          INPUT_TARGET_REF: ${{ inputs.target_ref }}
+          FORCE_PRERELEASE: ${{ inputs.prerelease || false }}
+          IS_DRAFT: ${{ inputs.draft || false }}
+          IS_DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            RAW_TAG="$REF_NAME"
+          else
+            RAW_TAG="${INPUT_TAG:-auto}"
+          fi
+
+          if [ "$RAW_TAG" = "auto" ] || [ -z "$RAW_TAG" ]; then
+            LATEST_TAG="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 20 --json tagName,isDraft --jq '[.[] | select(.isDraft == false) | .tagName | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))][0] // ""' 2>/dev/null || true)"
+            if [ -z "$LATEST_TAG" ]; then
+              TAG="v0.1.0"
+            else
+              TAG="$(python3 - "$LATEST_TAG" << 'PYEOF'
+          import re, sys
+          m = re.match(r'^v(\d+)\.(\d+)\.(\d+)$', sys.argv[1].strip())
+          if not m:
+              print("v0.1.0")
+          else:
+              major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+              print(f"v{major}.{minor}.{patch + 1}")
+          PYEOF
+          )"
+            fi
+          else
+            case "$RAW_TAG" in
+              v*) TAG="$RAW_TAG" ;;
+              *)  TAG="v$RAW_TAG" ;;
+            esac
+          fi
+
+          if ! printf '%s' "$TAG" | grep -qE '^v[0-9A-Za-z._-]+$'; then
+            echo "::error::tag_name 包含非法字符：$TAG"
+            exit 1
+          fi
+
+          VERSION="${TAG#v}"
+          IS_PRE="false"
+          if [ "$FORCE_PRERELEASE" = "true" ] || printf '%s' "$TAG" | grep -q '-'; then
+            IS_PRE="true"
+          fi
+
+          if [ "$IS_DRY_RUN" = "true" ] || [ "$IS_DRAFT" = "true" ]; then
+            CHECKOUT_REF="${INPUT_TARGET_REF:-$GITHUB_SHA}"
+          else
+            CHECKOUT_REF="$TAG"
+          fi
+
+          SAFE_TAG="$(printf '%s' "$TAG" | tr '/:' '--')"
+          ARTIFACT_NAME="unbound-engine-hub-${SAFE_TAG}-windows-x64"
+
+          {
+            echo "tag_name=$TAG"
+            echo "version=$VERSION"
+            echo "is_prerelease=$IS_PRE"
+            echo "is_draft=$IS_DRAFT"
+            echo "is_dry_run=$IS_DRY_RUN"
+            echo "checkout_ref=$CHECKOUT_REF"
+            echo "artifact_name=$ARTIFACT_NAME"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "发版决策: tag_name=$TAG version=$VERSION is_prerelease=$IS_PRE is_draft=$IS_DRAFT is_dry_run=$IS_DRY_RUN checkout_ref=$CHECKOUT_REF"
+
+      - name: 确保目标 GitHub Release 已存在（非演练模式）
+        if: steps.resolve.outputs.is_dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.resolve.outputs.tag_name }}
+          TARGET_REF: ${{ inputs.target_ref || github.ref_name }}
+          IS_PRE: ${{ steps.resolve.outputs.is_prerelease }}
+          IS_DRAFT: ${{ steps.resolve.outputs.is_draft }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            EXTRA_ARGS=()
+            if [ "$IS_PRE" = "true" ]; then
+              EXTRA_ARGS+=(--prerelease)
+            fi
+            if [ "$IS_DRAFT" = "true" ]; then
+              EXTRA_ARGS+=(--draft)
+            fi
+            gh release create "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$TARGET_REF" \
+              --generate-notes \
+              "${EXTRA_ARGS[@]}"
+          fi
+
+  build-windows:
+    name: 构建与发布 Windows x64 Engine Hub 安装包与自更新清单
+    needs: prepare-release
+    runs-on: windows-2025
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      RUST_TARGET: x86_64-pc-windows-msvc
+      UNBOUND_INSTALLER_TAG: "v0.6.2"
+      UNBOUND_INSTALLER_CLI_SHA256: "f74dfdef75f898ce92d6b4d9dba0eb62be8b3fe01fa9879dafff696ddeaa4637"
+      UNBOUND_INSTALLER_EXE_SHA256: "237cb9faa9eca4c4816c2a1b90b4cd42ac46f615a0bcb74e589c27e89c45ef7e"
+      UNBOUND_UPDATER_HELPER_SHA256: "fb9b7990e1219f95946a62f36be4a4bd5c5a363eeac40c65bb63bbbcf4090c7d"
+      UNBOUND_UPDATER_REV: "29948eef06c7917e2a224afb2d5f2f21ae24ac9e"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare-release.outputs.checkout_ref }}
+
+      - name: 安装 Rust nightly 工具链与 Windows 目标
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: 复用 Rust 发版编译缓存
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: unbound-engine-hub-release-windows-x64
+          cache-on-failure: true
+
+      - name: 下载并校验固定版本 unbound-installer 工具链
+        shell: bash
+        run: |
+          set -euo pipefail
+          TOOL_DIR="tools/installer"
+          rm -rf "$TOOL_DIR"
+          mkdir -p "$TOOL_DIR"
+          BASE_URL="https://github.com/unbound-ui/unbound-installer/releases/download/${UNBOUND_INSTALLER_TAG}"
+
+          curl -fsSL "${BASE_URL}/unbound-installer-cli.exe" -o "${TOOL_DIR}/unbound-installer-cli.exe"
+          curl -fsSL "${BASE_URL}/unbound-installer.exe" -o "${TOOL_DIR}/unbound-installer.exe"
+          curl -fsSL "${BASE_URL}/unbound-updater-helper.exe" -o "${TOOL_DIR}/unbound-updater-helper.exe"
+
+          cat > "${TOOL_DIR}/EXPECTED.sha256" << EOF
+          ${UNBOUND_INSTALLER_CLI_SHA256}  unbound-installer-cli.exe
+          ${UNBOUND_INSTALLER_EXE_SHA256}  unbound-installer.exe
+          ${UNBOUND_UPDATER_HELPER_SHA256}  unbound-updater-helper.exe
+          EOF
+
+          (cd "$TOOL_DIR" && sha256sum -c EXPECTED.sha256)
+
+      - name: 缓存并准备 unbound-updater CLI
+        id: updater-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/unbound-updater.exe
+          key: windows-unbound-updater-cli-${{ env.UNBOUND_UPDATER_REV }}
+
+      - name: 安装固定版本 unbound-updater CLI（缓存未命中时）
+        if: steps.updater-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo install --locked \
+            --git https://github.com/unbound-ui/unbound-updater \
+            --rev "$UNBOUND_UPDATER_REV" \
+            unbound-updater-cli
+          unbound-updater --version
+
+      - name: 构建 unbound-engine-hub Release 可执行文件
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --bin unbound-engine-hub --target "$RUST_TARGET"
+
+      - name: 打包 Windows 安装包与 Hub 自更新清单
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare-release.outputs.tag_name }}
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+          IS_PRE: ${{ needs.prepare-release.outputs.is_prerelease }}
+          IS_DRY_RUN: ${{ needs.prepare-release.outputs.is_dry_run }}
+        run: |
+          set -euo pipefail
+          REL_BIN="target/${RUST_TARGET}/release/unbound-engine-hub.exe"
+          STAGE_DIR="stage-hub"
+          DIST_DIR="release-dist"
+          UPDATER_OUT="updater-out"
+
+          rm -rf "$STAGE_DIR" "$DIST_DIR" "$UPDATER_OUT"
+          mkdir -p "$STAGE_DIR" "$DIST_DIR" "$UPDATER_OUT"
+
+          cp "$REL_BIN" "${STAGE_DIR}/unbound-engine-hub.exe"
+          cp "tools/installer/unbound-updater-helper.exe" "${STAGE_DIR}/unbound-updater-helper.exe"
+          cp "$REL_BIN" "${DIST_DIR}/unbound-engine-hub.exe"
+
+          # 动态写入本次发版版本号到安装器配置副本
+          sed "s/^version = \".*\"/version = \"${VERSION}\"/" packaging/engine-hub-installer.toml > "${STAGE_DIR}/engine-hub-installer.toml"
+
+          # 打包单文件自解压安装器
+          tools/installer/unbound-installer-cli.exe pack \
+            --config "${STAGE_DIR}/engine-hub-installer.toml" \
+            --stub "tools/installer/unbound-installer.exe" \
+            --payload-dir "$STAGE_DIR" \
+            --out "${DIST_DIR}/unbound-engine-hub-setup-windows-x64.exe"
+
+          # 移除临时配置副本后再生成便携包与自更新清单
+          rm -f "${STAGE_DIR}/engine-hub-installer.toml"
+
+          pwsh -NoProfile -Command "Compress-Archive -Path '${STAGE_DIR}/*' -DestinationPath '${DIST_DIR}/unbound-engine-hub-portable-windows-x64.zip' -Force"
+          PORTABLE_SHA256="$(sha256sum "${DIST_DIR}/unbound-engine-hub-portable-windows-x64.zip" | awk '{print $1}')"
+          PORTABLE_SIZE="$(wc -c < "${DIST_DIR}/unbound-engine-hub-portable-windows-x64.zip" | tr -d '[:space:]')"
+
+          RELEASE_NOTES=""
+          if [ "$IS_DRY_RUN" != "true" ]; then
+            RELEASE_NOTES="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""' 2>/dev/null || true)"
+          fi
+          if [ -z "$RELEASE_NOTES" ]; then
+            RELEASE_NOTES="$(git log -n 8 --pretty=format:'- %s' 2>/dev/null || echo "Unbound Engine Hub ${TAG}")"
+          fi
+          NOTES_ARGS=()
+          if [ -n "$RELEASE_NOTES" ]; then
+            NOTES_ARGS+=(--release-notes "$RELEASE_NOTES")
+          fi
+
+          CHANNEL="stable"
+          if [ "$IS_PRE" = "true" ]; then
+            CHANNEL="preview"
+          fi
+          BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+
+          unbound-updater pack-manifest \
+            --root "$STAGE_DIR" \
+            --version "$VERSION" \
+            --channel "$CHANNEL" \
+            --platform windows-x64 \
+            --asset-base-url "$BASE_URL" \
+            --compression lz \
+            --patch-threshold 0.70 \
+            --full-package-url "${BASE_URL}/unbound-engine-hub-portable-windows-x64.zip" \
+            --full-package-sha256 "$PORTABLE_SHA256" \
+            --full-package-size "$PORTABLE_SIZE" \
+            --full-package-compression zip \
+            --out-dir "$UPDATER_OUT" \
+            --out-manifest "${DIST_DIR}/update-manifest-windows-x64.json" \
+            "${NOTES_ARGS[@]}"
+
+          find "$UPDATER_OUT" -maxdepth 1 -type f ! -name 'update-manifest*.json' -exec cp {} "$DIST_DIR/" \;
+          unbound-updater verify-manifest \
+            --manifest "${DIST_DIR}/update-manifest-windows-x64.json" \
+            --assets-dir "$DIST_DIR"
+
+          (
+            cd "$DIST_DIR"
+            rm -f SHA256SUMS.txt
+            sha256sum * | LC_ALL=C sort -k2 > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+
+          echo "=== release-dist 产物列表 ==="
+          ls -lh "$DIST_DIR"
+
+      - name: Windows 真机静默安装、版本探针与静默卸载 E2E 门禁
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $setup = (Resolve-Path "release-dist/unbound-engine-hub-setup-windows-x64.exe").Path
+          $installDir = Join-Path $env:RUNNER_TEMP "unbound-engine-hub-e2e"
+          if (Test-Path $installDir) { Remove-Item -Recurse -Force $installDir }
+
+          & $setup --silent --dir $installDir --no-desktop-shortcut
+          if ($LASTEXITCODE -ne 0) { throw "静默安装失败，退出码: $LASTEXITCODE" }
+
+          $hubExe = Join-Path $installDir "unbound-engine-hub.exe"
+          $helperExe = Join-Path $installDir "unbound-updater-helper.exe"
+          if (-not (Test-Path $hubExe)) { throw "未找到已安装的 unbound-engine-hub.exe" }
+          if (-not (Test-Path $helperExe)) { throw "未找到已安装的 unbound-updater-helper.exe" }
+
+          $verOut = & $hubExe --version
+          if ($LASTEXITCODE -ne 0) { throw "Hub --version 探针失败" }
+          Write-Host "Installed Hub version: $verOut"
+
+          $uninstaller = Join-Path $installDir "uninstall.exe"
+          if (Test-Path $uninstaller) {
+            & $uninstaller --silent
+            if ($LASTEXITCODE -ne 0) { throw "静默卸载失败，退出码: $LASTEXITCODE" }
+          }
+
+      - name: 上传全部发版产物至 GitHub Release（非演练模式）
+        if: needs.prepare-release.outputs.is_dry_run != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare-release.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" release-dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --clobber
+
+      - name: 上传 Workflow Artifact（演练与正式发版均留档）
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ needs.prepare-release.outputs.artifact_name }}
+          path: release-dist/*
+          retention-days: 14
+          if-no-files-found: error

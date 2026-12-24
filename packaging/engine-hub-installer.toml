@@ -1,0 +1,67 @@
+schema_version = 2
+
+[app]
+id = "dev.unbound.engine-hub"
+name = "Unbound Engine Hub"
+version = "0.1.0"
+publisher = "Unbound UI"
+description = "Desktop hub for Unbound Engine demos, online incremental delivery, auto-updates, and settings"
+executable = "unbound-engine-hub.exe"
+version_probe_args = ["--version"]
+
+[install]
+scope = "per_user"
+default_scope = "per_user"
+default_dir_user = "{local_app_data}\\Unbound\\EngineHub"
+allow_dir_change = true
+allow_scope_change = false
+register_uninstaller = true
+running_processes = ["unbound-engine-hub.exe", "unbound-updater-helper.exe"]
+install_dir_cleanup_globs = ["*.old", "*.bak", "*.new", "*.tmp"]
+
+[[components]]
+id = "core"
+name = "Unbound Engine Hub"
+description = "Unbound Engine Hub application and external updater helper (demos are downloaded online on demand)"
+required = true
+default_selected = true
+size_bytes = 0
+payload_prefix = ""
+
+[[storage_paths]]
+path = "%LOCALAPPDATA%\\Unbound\\EngineHub"
+category = "user_data"
+cleanup_policy = "keep_by_default"
+
+[[storage_paths]]
+path = "%LOCALAPPDATA%\\Unbound\\EngineHub\\Demos"
+category = "user_data"
+cleanup_policy = "keep_by_default"
+
+[[storage_paths]]
+path = "%LOCALAPPDATA%\\dev.unbound.engine-hub\\updates"
+category = "cache"
+cleanup_policy = "remove_by_default"
+prune_empty_parent = true
+
+[[shortcuts]]
+name = "Unbound Engine Hub"
+target = "unbound-engine-hub.exe"
+description = "Open Unbound Engine Hub"
+icon = "unbound-engine-hub.exe"
+working_dir = "{install_dir}"
+location = "start_menu_program_folder"
+component = "core"
+default_enabled = true
+optional = true
+
+[[shortcuts]]
+name = "Unbound Engine Hub"
+target = "unbound-engine-hub.exe"
+description = "Open Unbound Engine Hub"
+icon = "unbound-engine-hub.exe"
+working_dir = "{install_dir}"
+location = "desktop"
+component = "core"
+default_enabled = true
+optional = true

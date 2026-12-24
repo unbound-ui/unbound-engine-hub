@@ -1,0 +1,27 @@
+# 【跨组织依赖基线预热】默认分支 Cargo.lock 或 rust-toolchain.toml 发生变动时立即异步触发预热（附 6 小时定时兜底），将公共依赖打成 .tar.zst 推送至 Rolling Release，供联邦云端热机 10 秒内只读拉取复用。
+name: 依赖基线预热
+
+on:
+  push:
+    branches: ["main", "dev"]
+    paths:
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  warm:
+    uses: pengjiaxusz/pengj-templates/.github/workflows/cache-warmer-reusable.yml@main
+    with:
+      project_slug: unbound-engine-hub
+      submodules: "false"
+      release_tag: cache-base

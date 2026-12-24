@@ -1,0 +1,43 @@
+name: 定时自动发版
+
+# 无状态定时自动发版哨兵（通过原生 `on.schedule` 每 30 分钟与手动 `workflow_dispatch` 瞬时检查；公开仓直接使用 `github.token` 零额外 secret 派发 `release.yml`）。
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "强制触发自动发版检查（跳过静默/冷却/提交阈值/failed-sha 守卫）"
+        required: false
+        type: boolean
+        default: false
+      dry_run:
+        description: "以 dry_run 模式派发发版工作流（仅构建校验，不创建 Tag/Release）"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: scheduled-auto-release-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  auto-release:
+    uses: pengjiaxusz/pengj-templates/.github/workflows/scheduled-auto-release-reusable.yml@main
+    secrets:
+      TARGET_REPO: ${{ secrets.TARGET_REPO }}
+      TARGET_APP_ID: ${{ secrets.TARGET_APP_ID }}
+      TARGET_APP_PRIVATE_KEY: ${{ secrets.TARGET_APP_PRIVATE_KEY }}
+      TARGET_TOKEN: ${{ secrets.TARGET_TOKEN }}
+    with:
+      workflow_file: scheduled-auto-release.yml
+      dispatch_mode: templates
+      force: ${{ inputs.force || false }}
+      dry_run: ${{ inputs.dry_run || false }}
+      paused: ${{ vars.AUTO_RELEASE_PAUSED == 'true' }}
+      ci_full_green_sha: ${{ vars.CI_FULL_GREEN_SHA || '' }}
+      failed_sha: ${{ vars.AUTO_RELEASE_FAILED_SHA || '' }}

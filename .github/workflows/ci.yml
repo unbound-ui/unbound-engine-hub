@@ -1,0 +1,35 @@
+# 【按需手动 CI】已停用 push / pull_request / merge_group 自动触发：日常迭代验证统一走跨平台云端热机池（`live-desktop.yml` / `devbox`）+ 轻量 `gate.yml`。本工作流保持启用状态，供 Agent 与开发者按需通过 `gh workflow run ci.yml` 发起全量或定向兜底验证。
+name: Rust 工作区 CI
+
+# 薄调用壳：将声明式测试分区、双层缓存与定向调试重跑委托给上游可复用工作流统一维护。
+on:
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: "定向重跑的作业或测试分区名（逗号分隔，留空按默认变更计划运行）"
+        required: false
+        type: string
+        default: ""
+      test_filter:
+        description: "透传给 cargo nextest run -E 的测试过滤表达式（非空时跳过 clippy 与 doctest）"
+        required: false
+        type: string
+        default: ""
+
+# 定向调试重跑使用独立并发组，避免打断正在进行的全量手动 CI。
+concurrency:
+  group: ${{ (inputs.jobs != '' || inputs.test_filter != '') && format('{0}-adhoc-{1}', github.workflow, github.run_id) || format('{0}-{1}', github.workflow, github.ref) }}
+  cancel-in-progress: ${{ inputs.jobs == '' && inputs.test_filter == '' }}
+
+permissions:
+  contents: read
+
+jobs:
+  rust-ci:
+    uses: pengjiaxusz/pengj-templates/.github/workflows/rust-ci-reusable.yml@main
+    with:
+      project_slug: unbound-engine-hub
+      rust_toolchain: ""
+      submodules: false
+      jobs: ${{ inputs.jobs || '' }}
+      test_filter: ${{ inputs.test_filter || '' }}
