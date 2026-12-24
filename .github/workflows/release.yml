@@ -256,18 +256,19 @@ jobs:
           cp "tools/installer/unbound-updater-helper.exe" "${STAGE_DIR}/unbound-updater-helper.exe"
           cp "$REL_BIN" "${DIST_DIR}/unbound-engine-hub.exe"
 
-          # 动态写入本次发版版本号到安装器配置副本
-          sed "s/^version = \".*\"/version = \"${VERSION}\"/" packaging/engine-hub-installer.toml > "${STAGE_DIR}/engine-hub-installer.toml"
+          # 动态写入本次发版版本号到安装器配置副本（置于载荷目录之外，避免被打包进安装目录）
+          MANIFEST_TMP="engine-hub-installer.release.toml"
+          sed "s/^version = \".*\"/version = \"${VERSION}\"/" packaging/engine-hub-installer.toml > "$MANIFEST_TMP"
 
-          # 打包单文件自解压安装器
+          # 校验清单并打包单文件自解压安装器
+          tools/installer/unbound-installer-cli.exe validate "$MANIFEST_TMP"
           tools/installer/unbound-installer-cli.exe pack \
-            --config "${STAGE_DIR}/engine-hub-installer.toml" \
+            --manifest "$MANIFEST_TMP" \
+            --source "$STAGE_DIR" \
             --stub "tools/installer/unbound-installer.exe" \
-            --payload-dir "$STAGE_DIR" \
-            --out "${DIST_DIR}/unbound-engine-hub-setup-windows-x64.exe"
+            --output "${DIST_DIR}/unbound-engine-hub-setup-windows-x64.exe"
 
-          # 移除临时配置副本后再生成便携包与自更新清单
-          rm -f "${STAGE_DIR}/engine-hub-installer.toml"
+          rm -f "$MANIFEST_TMP"
 
           pwsh -NoProfile -Command "Compress-Archive -Path '${STAGE_DIR}/*' -DestinationPath '${DIST_DIR}/unbound-engine-hub-portable-windows-x64.zip' -Force"
           PORTABLE_SHA256="$(sha256sum "${DIST_DIR}/unbound-engine-hub-portable-windows-x64.zip" | awk '{print $1}')"
@@ -344,7 +345,7 @@ jobs:
 
           $uninstaller = Join-Path $installDir "uninstall.exe"
           if (Test-Path $uninstaller) {
-            & $uninstaller --silent
+            & $uninstaller --uninstall --dir $installDir --silent
             if ($LASTEXITCODE -ne 0) { throw "静默卸载失败，退出码: $LASTEXITCODE" }
           }
 
