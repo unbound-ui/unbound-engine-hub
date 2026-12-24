@@ -1,21 +1,25 @@
 # .cargo/config.toml — Cargo 本地配置
 
+
+
+# --- 用户自定义配置区域 ---
+# 项目特有的 [alias]、rustflags、target 配置请写在受管区域外部
+# 模板更新时仅替换上方 PENGJ_TEMPLATE 区域，本区域内容 100% 保留
+
 # PENGJ_TEMPLATE_START
-# 模板托管的编译与链接器优化
-
-
+# 由 pengj-templates 托管：update 只替换本块，块外内容归用户所有
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld"
 
 [target.x86_64-unknown-linux-gnu]
 linker = "cc"
-rustflags = ["-C", "link-arg=-fuse-ld=lld", "-Z", "threads=4"]
-
+rustflags = [
+    "-C",
+    "link-arg=-fuse-ld=lld",
+    "-Z",
+    "threads=4",
+]
 
 [unstable]
 embed-metadata = false
 # PENGJ_TEMPLATE_END
-
-# --- 用户自定义配置区域 ---
-# 项目特有的 [alias]、rustflags、target 配置请写在受管区域外部
-# 模板更新时仅替换上方 PENGJ_TEMPLATE 区域，本区域内容 100% 保留

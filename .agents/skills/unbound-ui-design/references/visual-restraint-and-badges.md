@@ -65,7 +65,8 @@ Fluent 2 将界面色彩严格划分为三套色板，所有令牌均通过 `unb
 
 **容器与筛选按钮补充边界**：
 - 历史 `ButtonDesc::pill_filter` 已物理移除（ADR-0127）；桌面工具栏与浮层内的分段切换统一使用 `Segmented`（`4px` 圆角柔底 + `2px` 指示条），单选列表统一使用 `ButtonDesc::list_item`。
-- 含徽标槽位的标题/卡片构造器（如 `ViewBuilder::showcase_card()` / `ViewBuilder::page_header()`）应恪守**单卡片/单标题最多 `<= 1` 枚中性/柔底徽标**的克制上限，禁止多枚彩色胶囊并排堆砌。
+- 含徽标槽位的标题/卡片构造器（如 `ViewBuilder::showcase_card()` / `ViewBuilder::page_header()`）应恪守**单卡标题行徽标 `<= 1` 枚**的克制上限，禁止多枚彩色胶囊并排堆砌；静态状态徽标严禁占用实心 `Token::PRIMARY`。
+- 宽屏工具栏中，固定筛选标签严禁被弹性搜索框挤压截断（应保证筛选标签最小宽度或优先压缩搜索框弹性空间）。
 
 ## 5. 三大高频桌面场景去噪范式
 
