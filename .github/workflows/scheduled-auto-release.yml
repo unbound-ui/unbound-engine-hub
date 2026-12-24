@@ -1,7 +1,9 @@
 name: 定时自动发版
 
-# 无状态定时自动发版哨兵（通过原生 `on.schedule` 每 30 分钟与手动 `workflow_dispatch` 瞬时检查；公开仓直接使用 `github.token` 零额外 secret 派发 `release.yml`）。
+# 调用统一 30 分钟定时自动发版可复用工作流（兼容公开仓直接使用 `github.token` 直跑与私有仓 `ci-worker` 代理）。
 on:
+  push:
+    branches: [main, master]
   schedule:
     - cron: "*/30 * * * *"
   workflow_dispatch:
@@ -16,6 +18,16 @@ on:
         required: false
         type: boolean
         default: false
+      delay_seconds:
+        description: "检查前固定周期等待秒数（供自链式调度传入，0 表示立即检查）"
+        required: false
+        type: string
+        default: "0"
+      chain:
+        description: "本次运行结束后是否自链式调度下一次固定周期检查"
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -38,6 +50,9 @@ jobs:
       dispatch_mode: templates
       force: ${{ inputs.force || false }}
       dry_run: ${{ inputs.dry_run || false }}
+      delay_seconds: ${{ inputs.delay_seconds || '0' }}
+      chain: ${{ inputs.chain == true || github.event_name != 'workflow_dispatch' }}
+      interval_seconds: ${{ vars.AUTO_RELEASE_INTERVAL_SECONDS || '1800' }}
       paused: ${{ vars.AUTO_RELEASE_PAUSED == 'true' }}
       ci_full_green_sha: ${{ vars.CI_FULL_GREEN_SHA || '' }}
       failed_sha: ${{ vars.AUTO_RELEASE_FAILED_SHA || '' }}
