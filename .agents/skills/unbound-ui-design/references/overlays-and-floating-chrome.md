@@ -105,6 +105,15 @@
   - 暗色主题（`ThemeKind::Dark`）下瞬态浮层叠加于高饱和彩色媒体或画布底图时，框架默认 `AcrylicRecipe::resolve(ThemeKind::Dark, AcrylicPreset::Transient)` 锁定 **`saturation = 0.85`**（严格 `<= 1.0`，禁止对彩色底图增饱和）、`tint_color` alpha = `0.28`、`luminosity_opacity = 0.78`，并联动 `SurfaceChrome::overlay` 将暗色 `fill_opacity` 抬升至 `0.38`（浅色维持 `0.30`），彻底消除暗黄或暗紫红浑浊透底，同时保持高对比度与关闭透明效果时回退 `SurfaceStyle::Solid` 的不变量。
   - 桌面设置浮层与信息弹层必须选用 `OverlayPaddingPreset::Comfortable`（`>= 16 dp` 主侧内边距、分节间距 `12 dp`），不得为压缩空间而误用 `Compact` 导致内容贴边。
 
+### 2.6 对比舞台轻量悬浮 Chrome 与设置弹窗职责红线
+
+- **对比舞台轻量悬浮 Chrome（单枚 `Segmented` 承载模式切换）**：
+  - 双图、双媒体或多视口对比舞台的模式切换（如并排 / 卷帘 / 差值）统一收敛为**单枚悬浮 `Segmented` 控件**，经 `ViewBuilder::floating_surface()`（`OverlayKind::FloatingChrome`、`OverlayPaddingPreset::Compact`、`8.0 dp` 圆角）轻量浮置于舞台顶/底部安全区，严禁拆散为多枚独立切换按钮割裂视野。
+  - 对比悬浮 Chrome 必须严格遵守非阻断共存不变量（不抢焦、不抑制 Tooltip、不截断画布缩放滚轮），并优先接入 `IdleAutoHideController` 在指针静止时淡出，将画面完全让渡给对比内容。
+- **快捷设置弹窗（`Flyout` / Popover）vs 主设置页职责红线**：
+  - **弹窗硬上限 `<= 8` 项**：锚定在工具栏或画布角落的快捷设置弹层**仅限承载高频、即时生效、直接作用于当前视口/工作区的瞬态控制项**（如网格/标尺、缩放拟合、密度、同步开关等），总交互项严格 **`<= 8` 项**、分组不超过 2 节。
+  - **重配置一律归口主设置页**：凡涉及路径管理、快捷键绑定、外观主题全量配置、缓存/存储策略、账户同步或需多步表单填写的持久化偏好，严禁堆入快捷设置弹层制造与主设置页重复的双轨「迷你设置中心」；弹窗尾部仅保留 1 枚轻量跳转入口（如 `HyperlinkButton`「更多设置…」）直达遵循 `win11-settings-design` 的主设置页。
+
 ---
 
 ## 3. 定位、避让、共存、键盘会话与动效交互矩阵
@@ -166,6 +175,7 @@
 | **浮层内滥用实心 `Token::PRIMARY` 或大药丸筛选按钮（历史 `ButtonDesc::pill_filter` 已物理移除）** | 多组开关/单选列表满铺刺眼亮色块，淹没主 CTA 层级并撕裂桌面几何一致性 | 每浮层/区块最多 1 个主 CTA；开关/分段走柔底 + 2px 指示条；单选走 `ButtonDesc::list_item` |
 | **弹窗表单排版失序（说明挤在输入框右侧 / 长括号撞徽标 / 批量粘贴默认展开）** | 说明被挤压换行、标题与计数徽标碰撞、首屏被低频导入区淹没 | 弹窗表单采用结构化标签-控件布局；帮助说明放控件正下方；区块标题精简禁塞长括号撞上计数徽标；批量粘贴区默认折叠 |
 | **窄视口自动折叠仅覆盖停靠栏而漏掉浮岛** | 浮岛式检查器在窄屏下持续常驻，遮挡核心画布与角落 Gizmo/控件 | 响应式折叠规则必须按面板语义角色统一覆盖 `Drawer`（停靠）与 `FloatingSurface`（浮岛）两种变体 |
+| **设置弹窗膨胀为迷你设置中心（> 8 项）或对比舞台堆砌零散切换按钮** | 快捷弹层与主设置页双轨重复、认知过载；零散按钮遮挡对比画面 | 设置弹窗仅限高频即时项 `<= 8` 项，其余经单入口跳转主设置页；对比舞台模式切换收敛为单枚悬浮 `Segmented` |
 
 ---
 
@@ -181,3 +191,4 @@
 - [ ] **非阻断共存不变量**：常驻/半常驻 `FloatingSurface` / `WindowContentOverlay` / `HoverPreview` / `Toast` 不抑制宿主与自身内部托管 Tooltip、不抢占焦点、不拦截兄弟滚动区滚轮；`HoverPreview` 位于 `TopMost` 低段（`60_000..=61_999`）且对外部点击级联透明、`Tooltip` 位于 `TopMost` 高段（`62_000..=64_899`）；接入 `IdleAutoHideController` 时完全隐藏态零命中穿透。
 - [ ] **键盘、焦点与无障碍**：模态与停靠抽屉具备 `FocusTrapLevel::Modal`、焦点归还、显式 `EscapePolicy`、安全 `DefaultActionPolicy` 及背景无障碍裁剪；`CommandPalette` / `Tour` 接入 `OverlayManager` 退栈闭环。
 - [ ] **动效与状态作用域**：声明了正确的 `OverlayMotionKind` 且在 `reduced_motion = true` 下退化为 `0ms` 瞬切；可调尺寸浮层通过 `ResizableSpec` 显式声明 `UiStateScope` 且零框架侧磁盘 I/O。
+- [ ] **对比 Chrome 与设置弹窗红线**：对比舞台模式切换收敛为单枚悬浮 `Segmented`；快捷设置弹窗仅限高频即时项 `<= 8` 项，无与主设置页重复的低频持久化配置堆砌。

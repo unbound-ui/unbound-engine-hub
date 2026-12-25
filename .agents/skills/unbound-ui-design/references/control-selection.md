@@ -51,6 +51,17 @@
 | **浮层内单选预设/历史列表** | `ButtonDesc::list_item`（或 `ListView` 单选行） | `Token::NAV_SELECTED` 浅底 + 左侧 `3px` `Token::PRIMARY` 竖条 + `Token::TEXT_PRIMARY` | 使用 `ButtonVariant::Primary` 整行实心蓝框堆砌多个单选选项 |
 | **工作区模式提示与页内横幅** | **FloatingSurface**（高频工作区）/ `InfoBar`（低频静态页） | 高频工作区用脱离文档流的底部/角落悬浮胶囊实现 `0px` 纵向推挤；`InfoBar` / `Banner` 仅用于静态页面流 | 在画廊/画布上方流内动态插入条件横幅或筛选芯片条下推主内容区 |
 
+### 预览-编辑无缝融合态与控件反模式红线
+
+1. **预览-编辑无缝融合态（Seamless Preview-to-Edit）**：
+   - **默认直编、零模式按钮簇**：面向可写且体积在安全阈值内（建议 `<= 2 MiB`）的文本、代码、配置或笔记预览区，直接挂载单一可编辑的 `CodeEditor`（或 `TextBox` / `RichEditBox`）同时承担预览与编辑职责，**严禁**先套一层只读预览再在顶部常驻堆砌「编辑 / 撤销 / 重做 / 取消」四联按钮簇。
+   - **按需显现脏态反馈**：未修改时保持零额外编辑铬层；仅当内容产生未保存变更（`dirty == true`）时，在顶栏尾部或角落条件显现极简「未保存 · 保存」指示与单步保存动作。
+   - **大文件只读退化与键盘闭环**：超出安全阈值（如 `> 2 MiB`）或只读权限文件自动退化为流式只读视图并附轻提示；编辑态支持快捷键保存（Ctrl+S）与按 Esc 失焦返回列表/画布导航，失焦期间保留未保存缓冲区而不静默丢弃。
+2. **明文禁止 `ButtonDesc::label("字段: 值")` 点击循环按钮**：
+   - 所有互斥枚举或模式切换（如导航模式、着色模式、投影方式、排序依据）必须按选项数量选用 `Segmented`（2–4 项短标签）或 `ComboBox` / `SelectDesc`（>= 3 项枚举），**明文禁止**用 `ButtonDesc::label("字段: 值")` 做点击一次轮询下一项的伪选择器——此类按钮隐藏了总选项数与可选项列表，破坏可发现性与直接定位能力。
+3. **明文禁止裸 ASCII 符号冒充图标**：
+   - 工具栏、播控条、帧步进器与视口控制栏中，**明文禁止**使用裸 ASCII 符号（如 `|<`、`<`、`>`、`>|`、`+`、`-`、`x`）拼装按钮文本冒充图形图标；所有图标动作必须统一消费 `unbound-icons` 矢量图标资源（经 `PathIcon` / `SymbolIcon` / `FontIcon` 渲染）并配备语义化 `ToolTip`。
+
 ### 反馈、提示与浮层（打断程度从低到高；浮层契约见 [overlays-and-floating-chrome.md](overlays-and-floating-chrome.md)，L0–L5 克制谱系与 Badge/Tag 边界见 [visual-restraint-and-badges.md](visual-restraint-and-badges.md)）
 
 | 控件 / 声明式原语 | 打断程度 | 适用意图 | 反模式与边界 |
