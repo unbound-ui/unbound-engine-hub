@@ -906,6 +906,9 @@ mod tests {
             games: Vec::new(),
             launcher_update: Default::default(),
             ui: Default::default(),
+            catalog: Default::default(),
+            explicit_local_games: false,
+            loaded_from_file: true,
         };
         assert_eq!(detect_current_game_version(install_dir, &cfg), "0.1.0");
 

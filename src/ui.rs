@@ -1,7 +1,7 @@
 //! 独立完整游戏启动器 GUI（基于 `unbound-ui`：Mica 无边框窗口 + 侧边栏导航 + 框架内置设置 + 系统托盘与后台轮询）。
 // lang-allow: 界面包含中英双语本地化文案以与 unbound-ui 内置设置页语言保持实时同步
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,6 +31,10 @@ use unbound_widgets::{
     TitleBarBackdropMode, TitleBarDesc,
 };
 
+use crate::catalog::{
+    DemoCatalog, default_catalog_cache_path, effective_catalog_settings, load_initial_catalog,
+    refresh_catalog_with_fallback, resolve_merged_games,
+};
 use crate::config::{LauncherConfig, ResolvedGameConfig};
 use crate::runner::{
     FastCheckOutcome, GameInstallState, LAUNCHER_VERSION, check_game_update_with_timeout,
@@ -186,8 +190,11 @@ enum LauncherStatusKind {
 
 #[derive(Debug, Clone)]
 enum WorkerMessage {
+    CatalogRefreshed {
+        catalog: Option<DemoCatalog>,
+    },
     GameChecked {
-        game_index: usize,
+        game_id: String,
         install_state: GameInstallState,
         outcome: FastCheckOutcome,
         background: bool,
@@ -197,18 +204,18 @@ enum WorkerMessage {
         error: Option<String>,
     },
     GameProgress {
-        game_index: usize,
+        game_id: String,
         ratio: f32,
         downloaded_bytes: u64,
         total_bytes: Option<u64>,
     },
     GameTaskDone {
-        game_index: usize,
+        game_id: String,
         install_state: GameInstallState,
         target_version: String,
     },
     GameTaskFailed {
-        game_index: usize,
+        game_id: String,
         error: String,
     },
     LauncherProgress {
@@ -475,6 +482,7 @@ struct LauncherAppState {
     launcher_update: Option<UpdateCheckSummary>,
     last_poll_at: Instant,
     running_game_index: Option<usize>,
+    catalog_refreshing: bool,
 }
 
 impl LauncherAppState {
@@ -558,6 +566,7 @@ impl LauncherAppState {
 struct StandaloneLauncherApp {
     options: LauncherWindowOptions,
     settings: LauncherSettingsHost,
+    catalog_cache_path: PathBuf,
     tray: Option<LauncherTray>,
     queue: Arc<Mutex<VecDeque<WorkerMessage>>>,
     running_child: Arc<Mutex<Option<(usize, Child)>>>,
@@ -569,10 +578,14 @@ impl StandaloneLauncherApp {
     fn new(options: LauncherWindowOptions) -> Self {
         let system_dark = system_prefers_dark_mode().unwrap_or(false);
         let settings = LauncherSettingsHost::load_default(system_dark);
-        Self::with_settings(options, settings)
+        Self::with_settings_and_cache(options, settings, default_catalog_cache_path())
     }
 
-    fn with_settings(options: LauncherWindowOptions, settings: LauncherSettingsHost) -> Self {
+    fn with_settings_and_cache(
+        options: LauncherWindowOptions,
+        settings: LauncherSettingsHost,
+        catalog_cache_path: PathBuf,
+    ) -> Self {
         let poll_interval = if options.offline || options.config.ui.poll_interval_minutes == 0 {
             None
         } else {
@@ -583,6 +596,7 @@ impl StandaloneLauncherApp {
         Self {
             options,
             settings,
+            catalog_cache_path,
             tray: None,
             queue: Arc::new(Mutex::new(VecDeque::new())),
             running_child: Arc::new(Mutex::new(None)),
@@ -674,6 +688,7 @@ impl StandaloneLauncherApp {
 
         let launcher_dir = self.options.launcher_dir.clone();
         let game_cfg = game.config.clone();
+        let game_id = game_cfg.id.clone();
         let helper = self.options.config.launcher_update.updater_helper.clone();
         let offline = self.options.offline;
         let timeout = Duration::from_secs(15);
@@ -688,7 +703,7 @@ impl StandaloneLauncherApp {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push_back(WorkerMessage::GameChecked {
-                    game_index,
+                    game_id,
                     install_state,
                     outcome,
                     background,
@@ -697,6 +712,114 @@ impl StandaloneLauncherApp {
                 let _ = tx.send_custom(EVT_DRAIN, String::new());
             }
         });
+    }
+
+    fn spawn_refresh_catalog(&self, state: &mut LauncherAppState, ctx: &AppContext) {
+        if self.options.offline
+            || self.options.config.is_legacy_single_app()
+            || state.catalog_refreshing
+        {
+            return;
+        }
+        let settings = effective_catalog_settings(&self.options.config.catalog);
+        if !settings.enabled {
+            return;
+        }
+        state.catalog_refreshing = true;
+
+        let cache_path = self.catalog_cache_path.clone();
+        let queue = Arc::clone(&self.queue);
+        let sender = ctx.event_sender();
+
+        std::thread::spawn(move || {
+            let resolved = refresh_catalog_with_fallback(&settings, &cache_path);
+            queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push_back(WorkerMessage::CatalogRefreshed {
+                    catalog: Some(resolved.catalog),
+                });
+            if let Some(ref tx) = sender {
+                let _ = tx.send_custom(EVT_DRAIN, String::new());
+            }
+        });
+    }
+
+    fn apply_catalog_update(
+        &mut self,
+        state: &mut LauncherAppState,
+        catalog: &DemoCatalog,
+        ctx: &AppContext,
+    ) -> bool {
+        let new_resolved =
+            resolve_merged_games(&self.options.config, &self.options.launcher_dir, catalog);
+        let unchanged = state.games.len() == new_resolved.len()
+            && state
+                .games
+                .iter()
+                .zip(&new_resolved)
+                .all(|(existing, next)| existing.config == *next);
+        if unchanged {
+            return false;
+        }
+
+        let selected_game_id = state
+            .selected_game_index()
+            .and_then(|idx| state.games.get(idx))
+            .map(|g| g.config.id.clone());
+        let running_game_id = state
+            .running_game_index
+            .and_then(|idx| state.games.get(idx))
+            .map(|g| g.config.id.clone());
+
+        let mut prev_by_id: HashMap<String, GameRuntimeState> = state
+            .games
+            .drain(..)
+            .map(|g| (g.config.id.clone(), g))
+            .collect();
+
+        let mut next_games = Vec::with_capacity(new_resolved.len());
+        let mut newly_added_indices = Vec::new();
+        for (idx, cfg) in new_resolved.into_iter().enumerate() {
+            if let Some(mut existing) = prev_by_id.remove(&cfg.id) {
+                existing.config = cfg;
+                next_games.push(existing);
+            } else {
+                next_games.push(GameRuntimeState::new(&self.options.launcher_dir, cfg));
+                newly_added_indices.push(idx);
+            }
+        }
+        state.games = next_games;
+
+        if let Some(ref sel_id) = selected_game_id {
+            if let Some(new_idx) = state.games.iter().position(|g| g.config.id == *sel_id) {
+                state.selected_nav_id = NAV_GAME_BASE + new_idx as u64;
+            } else if !state.games.is_empty() {
+                state.selected_nav_id = NAV_GAME_BASE;
+            }
+        }
+
+        if let Some(ref run_id) = running_game_id {
+            let new_run_idx = state.games.iter().position(|g| g.config.id == *run_id);
+            state.running_game_index = new_run_idx;
+            let mut guard = self
+                .running_child
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((ref mut stored_idx, _)) = *guard
+                && let Some(idx) = new_run_idx
+            {
+                *stored_idx = idx;
+            }
+        }
+
+        if !self.options.offline {
+            for new_idx in newly_added_indices {
+                self.spawn_check_game(state, new_idx, true, ctx);
+            }
+        }
+        self.refresh_tray_ui(state);
+        true
     }
 
     fn spawn_check_launcher(&self, state: &mut LauncherAppState, ctx: &AppContext) {
@@ -736,6 +859,7 @@ impl StandaloneLauncherApp {
 
     fn spawn_check_all(&self, state: &mut LauncherAppState, background: bool, ctx: &AppContext) {
         state.last_poll_at = Instant::now();
+        self.spawn_refresh_catalog(state, ctx);
         for idx in 0..state.games.len() {
             self.spawn_check_game(state, idx, background, ctx);
         }
@@ -778,6 +902,7 @@ impl StandaloneLauncherApp {
 
         let launcher_dir = self.options.launcher_dir.clone();
         let game_cfg = game.config.clone();
+        let game_id = game_cfg.id.clone();
         let helper = self.options.config.launcher_update.updater_helper.clone();
         let queue = Arc::clone(&self.queue);
         let sender = ctx.event_sender();
@@ -785,12 +910,13 @@ impl StandaloneLauncherApp {
         std::thread::spawn(move || {
             let q_prog = Arc::clone(&queue);
             let s_prog = sender.clone();
+            let prog_game_id = game_id.clone();
             let sink = Arc::new(move |snap: unbound_updater::UpdateProgressSnapshot| {
                 q_prog
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .push_back(WorkerMessage::GameProgress {
-                        game_index,
+                        game_id: prog_game_id.clone(),
                         ratio: snap.progress.unwrap_or(0.0),
                         downloaded_bytes: snap.downloaded_bytes,
                         total_bytes: snap.total_bytes,
@@ -810,13 +936,13 @@ impl StandaloneLauncherApp {
                 Ok(report) => {
                     let install_state = detect_game_install_state(&launcher_dir, &game_cfg);
                     WorkerMessage::GameTaskDone {
-                        game_index,
+                        game_id,
                         install_state,
                         target_version: report.target_version,
                     }
                 }
                 Err(err) => WorkerMessage::GameTaskFailed {
-                    game_index,
+                    game_id,
                     error: err.to_string(),
                 },
             };
@@ -1082,14 +1208,20 @@ impl StandaloneLauncherApp {
 
         for msg in messages {
             match msg {
+                WorkerMessage::CatalogRefreshed { catalog } => {
+                    state.catalog_refreshing = false;
+                    if let Some(ref refreshed) = catalog {
+                        let _ = self.apply_catalog_update(state, refreshed, ctx);
+                    }
+                }
                 WorkerMessage::GameChecked {
-                    game_index,
+                    game_id,
                     install_state,
                     outcome,
                     background,
                 } => {
                     let mut notify_info: Option<(String, String, String, u64)> = None;
-                    if let Some(game) = state.games.get_mut(game_index) {
+                    if let Some(game) = state.games.iter_mut().find(|g| g.config.id == game_id) {
                         game.checking = false;
                         game.install_state = install_state;
                         match &outcome {
@@ -1184,12 +1316,12 @@ impl StandaloneLauncherApp {
                     self.refresh_tray_ui(state);
                 }
                 WorkerMessage::GameProgress {
-                    game_index,
+                    game_id,
                     ratio,
                     downloaded_bytes,
                     total_bytes,
                 } => {
-                    if let Some(game) = state.games.get_mut(game_index) {
+                    if let Some(game) = state.games.iter_mut().find(|g| g.config.id == game_id) {
                         game.progress = ratio.clamp(0.0, 1.0);
                         game.detail = DetailKind::DownloadBytes {
                             downloaded: downloaded_bytes,
@@ -1203,11 +1335,11 @@ impl StandaloneLauncherApp {
                     });
                 }
                 WorkerMessage::GameTaskDone {
-                    game_index,
+                    game_id,
                     install_state,
                     target_version,
                 } => {
-                    if let Some(game) = state.games.get_mut(game_index) {
+                    if let Some(game) = state.games.iter_mut().find(|g| g.config.id == game_id) {
                         game.busy = false;
                         game.progress = 1.0;
                         game.install_state = install_state.clone();
@@ -1232,8 +1364,8 @@ impl StandaloneLauncherApp {
                     });
                     self.refresh_tray_ui(state);
                 }
-                WorkerMessage::GameTaskFailed { game_index, error } => {
-                    if let Some(game) = state.games.get_mut(game_index) {
+                WorkerMessage::GameTaskFailed { game_id, error } => {
+                    if let Some(game) = state.games.iter_mut().find(|g| g.config.id == game_id) {
                         game.busy = false;
                         game.error_message = Some(error);
                         game.status = GameStatusKind::TaskFailed;
@@ -1863,10 +1995,12 @@ impl Application for StandaloneLauncherApp {
         self.settings.sync_to_context(ctx);
         let theme = self.settings.effective_theme();
 
-        let resolved_games = self
-            .options
-            .config
-            .resolve_games(&self.options.launcher_dir);
+        let initial_catalog = load_initial_catalog(&self.catalog_cache_path);
+        let resolved_games = resolve_merged_games(
+            &self.options.config,
+            &self.options.launcher_dir,
+            &initial_catalog.catalog,
+        );
         let games: Vec<GameRuntimeState> = resolved_games
             .into_iter()
             .map(|g| GameRuntimeState::new(&self.options.launcher_dir, g))
@@ -1919,6 +2053,7 @@ impl Application for StandaloneLauncherApp {
             launcher_update: None,
             last_poll_at: Instant::now(),
             running_game_index: None,
+            catalog_refreshing: false,
         };
 
         if self.options.start_minimized && self.tray.is_some() {
@@ -2218,7 +2353,8 @@ mod tests {
             start_minimized: false,
         };
         let settings = LauncherSettingsHost::load_from_path(settings_path, true);
-        let app = StandaloneLauncherApp::with_settings(options, settings);
+        let cache_path = launcher_dir.join("catalog-cache.json");
+        let app = StandaloneLauncherApp::with_settings_and_cache(options, settings, cache_path);
         let mut rt = AppRuntime::new(app, Vec2::new(WINDOW_WIDTH as f32, WINDOW_HEIGHT as f32));
         let _ = rt.frame(0.0);
         // 清空首帧可能产生的初始化窗口命令（如背景材质同步）。
@@ -2436,5 +2572,95 @@ mod tests {
                 "BTN_PRIMARY must render for demo {expected_idx}"
             );
         }
+    }
+
+    #[test]
+    fn dynamic_remote_catalog_update_renders_new_demo_in_sidebar_and_updates_page() {
+        let (_dir, mut rt) = build_test_runtime();
+
+        // Start with 3 bundled demos and select the 2nd demo (diorama-demo).
+        assert_eq!(rt.state().games.len(), 3);
+        let nav_rect = rt
+            .widget_rect(keys::NAV_VIEW)
+            .expect("NAV_VIEW must be laid out");
+        click_point(
+            &mut rt,
+            Vec2::new(nav_rect.origin.x + 80.0, nav_rect.origin.y + 92.0),
+        );
+        assert_eq!(rt.state().selected_game_index(), Some(1));
+        let selected_id_before = rt.state().games[1].config.id.clone();
+
+        // Simulate receiving a refreshed remote catalog with a newly published 4th demo.
+        let mut updated_catalog = crate::catalog::bundled_catalog();
+        updated_catalog
+            .games
+            .push(crate::catalog::CatalogGameEntry {
+                id: "dev.unbound.racing-demo".to_owned(),
+                name: "Arcade Racing Demo".to_owned(),
+                description: "Dynamically discovered 4th demo without recompilation.".to_owned(),
+                executable: "racing-demo.exe".to_owned(),
+                working_dir: None,
+                github_repo: "unbound-ui/unbound-engine-demo-racing".to_owned(),
+                channel: "stable".to_owned(),
+                target_platform: "windows-x64".to_owned(),
+                auto_launch_when_up_to_date: false,
+                enabled: true,
+                fallback_version: "0.0.0".to_owned(),
+                fast_check_timeout_ms: 3_000,
+                args: Vec::new(),
+                ed25519_public_key_hex: None,
+                category: Some("racing".to_owned()),
+                tags: vec!["3d".to_owned()],
+            });
+
+        rt.app()
+            .queue
+            .lock()
+            .unwrap()
+            .push_back(WorkerMessage::CatalogRefreshed {
+                catalog: Some(updated_catalog),
+            });
+        let _ = rt.dispatch(AppEvent::Custom {
+            id: EVT_DRAIN,
+            payload: String::new(),
+        });
+        let _ = rt.frame(0.016);
+
+        // 4th demo is dynamically merged with its own isolated install dir, while selection stays stable.
+        assert_eq!(rt.state().games.len(), 4);
+        assert_eq!(rt.state().games[3].config.id, "dev.unbound.racing-demo");
+        assert!(
+            rt.state().games[3]
+                .config
+                .game_dir
+                .ends_with("dev.unbound.racing-demo")
+        );
+        let selected_idx_after = rt
+            .state()
+            .selected_game_index()
+            .expect("selection must stay on a valid demo");
+        assert_eq!(
+            rt.state().games[selected_idx_after].config.id,
+            selected_id_before
+        );
+
+        // Updates page must dynamically render all 4 managed demos.
+        let updates_footer_pos = Vec2::new(nav_rect.origin.x + 80.0, nav_rect.max().y - 68.0);
+        click_point(&mut rt, updates_footer_pos);
+        assert_eq!(rt.state().selected_nav_id, NAV_UPDATES_ID);
+        for idx in 0..4u64 {
+            assert!(
+                rt.widget_rect(keys::MANAGED_APP_ROW_BASE + idx).is_some(),
+                "managed app row {idx} must render after remote catalog refresh"
+            );
+        }
+
+        // Clicking the 4th demo in the sidebar switches to it and renders its detail page.
+        click_point(
+            &mut rt,
+            Vec2::new(nav_rect.origin.x + 80.0, nav_rect.origin.y + 172.0),
+        );
+        assert_eq!(rt.state().selected_game_index(), Some(3));
+        assert!(rt.widget_rect(keys::BTN_PRIMARY).is_some());
     }
 }
