@@ -95,3 +95,5 @@ jobs:
       transport: ${{ inputs.transport || 'auto' }}
       idle_timeout_minutes: ${{ inputs.idle_timeout_minutes || '45' }}
       max_duration_minutes: ${{ inputs.max_duration_minutes || '330' }}
+      cache_base_repo: ${{ github.repository }}
+      cache_base_tag: cache-base
