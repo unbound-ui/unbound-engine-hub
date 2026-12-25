@@ -6,6 +6,7 @@
 //! - 集成 `unbound-ui` 标准侧边栏导航（`NavigationViewDesc`）、框架内置设置系统（`SettingsSystemBuilder`）与系统托盘后台定时轮询通知；
 //! - 同时保留 `--check-only`、`--apply-headless`、`--no-launch`、`--offline`、`--config` 等 CLI 能力供自动化 E2E 与脚本使用。
 
+pub mod catalog;
 pub mod config;
 pub mod runner;
 #[cfg(feature = "gui")]

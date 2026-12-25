@@ -96,6 +96,15 @@ pub struct LauncherConfig {
     /// 启动器外观与后台轮询配置。
     #[serde(default)]
     pub ui: UiSection,
+    /// Remote dynamic demo catalog configuration (`[catalog]`).
+    #[serde(default)]
+    pub catalog: CatalogSection,
+    /// Whether `games` came from explicit `[[games]]` declarations in `launcher.toml`.
+    #[serde(skip)]
+    pub(crate) explicit_local_games: bool,
+    /// Whether this config was loaded from an on-disk `launcher.toml`.
+    #[serde(skip)]
+    pub(crate) loaded_from_file: bool,
 }
 
 /// `[[games]]` 单个游戏条目声明。
@@ -283,6 +292,30 @@ impl Default for UiSection {
     }
 }
 
+/// `[catalog]` section: remote dynamic demo catalog source settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogSection {
+    /// Whether remote catalog refresh is enabled (default `true`).
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Remote static `demos.json` URL (HTTPS by default).
+    #[serde(default = "default_catalog_url")]
+    pub url: String,
+    /// HTTP timeout in milliseconds (default `4000`).
+    #[serde(default = "default_catalog_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+impl Default for CatalogSection {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            url: default_catalog_url(),
+            timeout_ms: default_catalog_timeout_ms(),
+        }
+    }
+}
+
 /// 规范化后的单个游戏运行时配置（统一抹平 `[app]` 与 `[[games]]` 差异）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedGameConfig {
@@ -380,6 +413,14 @@ fn default_updater_helper() -> String {
 
 fn default_theme() -> String {
     String::from("system")
+}
+
+fn default_catalog_url() -> String {
+    String::from(crate::catalog::DEFAULT_CATALOG_URL)
+}
+
+const fn default_catalog_timeout_ms() -> u64 {
+    crate::catalog::DEFAULT_CATALOG_TIMEOUT_MS
 }
 
 /// 将任意应用 ID 规整为跨平台安全目录名。
@@ -488,67 +529,27 @@ pub fn parse_release_channel(raw: &str) -> ReleaseChannel {
 }
 
 impl LauncherConfig {
-    /// 构造默认在线更新的独立演示游戏条目。
-    fn default_demo_entry(
-        id: &str,
-        name: &str,
-        description: &str,
-        executable: &str,
-        github_repo: &str,
-    ) -> GameEntryConfig {
-        GameEntryConfig {
-            id: id.to_owned(),
-            name: name.to_owned(),
-            description: description.to_owned(),
-            executable: executable.to_owned(),
-            working_dir: None,
-            install_dir: None,
-            fallback_version: "0.0.0".to_owned(),
-            args: Vec::new(),
-            update: GameUpdateSection {
-                enabled: true,
-                github_repo: Some(github_repo.to_owned()),
-                channel: default_channel(),
-                target_platform: default_game_platform(),
-                manifest_url_override: None,
-                asset_base_url: None,
-                ed25519_public_key_hex: None,
-                fast_check_timeout_ms: DEFAULT_FAST_CHECK_TIMEOUT_MS,
-                auto_launch_when_up_to_date: false,
-            },
-        }
+    /// Returns whether `games` were explicitly declared in a local `launcher.toml`.
+    #[must_use]
+    pub const fn has_explicit_local_games(&self) -> bool {
+        self.explicit_local_games
     }
 
-    /// 构造零配置开箱即用的独立启动器默认配置（预置全部 3 个独立可玩 Demo 与启动器自更新轨道）。
+    /// Returns whether this config represents a legacy single-game `[app]` `launcher.toml`.
+    #[must_use]
+    pub fn is_legacy_single_app(&self) -> bool {
+        self.loaded_from_file && self.games.is_empty()
+    }
+
+    /// Builds the zero-config standalone Hub configuration from the bundled `catalog/demos.json`
+    /// single source of truth.
     #[must_use]
     pub fn default_standalone() -> Self {
         Self {
             schema_version: LAUNCHER_CONFIG_SCHEMA_VERSION,
             app: AppSection::default(),
             game_update: GameUpdateSection::default(),
-            games: vec![
-                Self::default_demo_entry(
-                    DEFAULT_GAME_ID,
-                    DEFAULT_GAME_NAME,
-                    "Fast-paced survivor action demo powered by Unbound Engine. Downloads and updates online automatically.",
-                    "survivor-demo.exe",
-                    DEFAULT_GAME_GITHUB_REPO,
-                ),
-                Self::default_demo_entry(
-                    DEFAULT_DIORAMA_GAME_ID,
-                    DEFAULT_DIORAMA_GAME_NAME,
-                    "3D puzzle & platformer showcase powered by Unbound Engine M3 (KCC, stairs, pushbox, moving platforms, and NavMesh).",
-                    "diorama-demo.exe",
-                    DEFAULT_DIORAMA_GAME_GITHUB_REPO,
-                ),
-                Self::default_demo_entry(
-                    DEFAULT_SWARM_GAME_ID,
-                    DEFAULT_SWARM_GAME_NAME,
-                    "1024-unit FlowField swarm action showcase powered by Unbound Engine M3. Downloads and updates online automatically.",
-                    "swarm-demo.exe",
-                    DEFAULT_SWARM_GAME_GITHUB_REPO,
-                ),
-            ],
+            games: crate::catalog::bundled_game_entries(),
             launcher_update: LauncherUpdateSection {
                 enabled: true,
                 github_repo: Some(DEFAULT_LAUNCHER_GITHUB_REPO.to_owned()),
@@ -560,6 +561,9 @@ impl LauncherConfig {
                 updater_helper: default_updater_helper(),
             },
             ui: UiSection::default(),
+            catalog: CatalogSection::default(),
+            explicit_local_games: false,
+            loaded_from_file: false,
         }
     }
 
@@ -569,10 +573,12 @@ impl LauncherConfig {
             path: path.to_path_buf(),
             source,
         })?;
-        let cfg: Self = toml::from_str(&raw).map_err(|source| ConfigError::Parse {
+        let mut cfg: Self = toml::from_str(&raw).map_err(|source| ConfigError::Parse {
             path: path.to_path_buf(),
             source: Box::new(source),
         })?;
+        cfg.loaded_from_file = true;
+        cfg.explicit_local_games = !cfg.games.is_empty();
         cfg.validate()?;
         Ok(cfg)
     }
@@ -641,6 +647,57 @@ impl LauncherConfig {
         Ok(())
     }
 
+    /// Resolves a single [`GameEntryConfig`] into a [`ResolvedGameConfig`] with an isolated
+    /// install directory (`%LOCALAPPDATA%\Unbound\EngineHub\Demos\<sanitized_id>` by default).
+    #[must_use]
+    pub fn resolve_game_entry(
+        &self,
+        launcher_dir: &Path,
+        entry: &GameEntryConfig,
+    ) -> ResolvedGameConfig {
+        let game_dir = match entry
+            .install_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(custom) => {
+                let p = PathBuf::from(custom);
+                if p.is_absolute() {
+                    p
+                } else {
+                    launcher_dir.join(p)
+                }
+            }
+            None => default_games_root_dir().join(sanitize_app_id(&entry.id)),
+        };
+        let executable = game_dir.join(&entry.executable);
+        let working_dir = entry
+            .working_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|wd| game_dir.join(wd))
+            .unwrap_or_else(|| {
+                executable
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| game_dir.clone())
+            });
+        ResolvedGameConfig {
+            id: entry.id.clone(),
+            name: entry.name.clone(),
+            description: entry.description.clone(),
+            game_dir,
+            executable,
+            working_dir,
+            fallback_version: entry.fallback_version.clone(),
+            args: entry.args.clone(),
+            update: entry.update.clone(),
+            legacy_layout: false,
+        }
+    }
+
     /// 将配置展开为统一的游戏列表（优先 `[[games]]`，否则回退单游戏 `[app]`）。
     #[must_use]
     pub fn resolve_games(&self, launcher_dir: &Path) -> Vec<ResolvedGameConfig> {
@@ -648,49 +705,7 @@ impl LauncherConfig {
             return self
                 .games
                 .iter()
-                .map(|entry| {
-                    let game_dir = match entry
-                        .install_dir
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        Some(custom) => {
-                            let p = PathBuf::from(custom);
-                            if p.is_absolute() {
-                                p
-                            } else {
-                                launcher_dir.join(p)
-                            }
-                        }
-                        None => default_games_root_dir().join(sanitize_app_id(&entry.id)),
-                    };
-                    let executable = game_dir.join(&entry.executable);
-                    let working_dir = entry
-                        .working_dir
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(|wd| game_dir.join(wd))
-                        .unwrap_or_else(|| {
-                            executable
-                                .parent()
-                                .map(Path::to_path_buf)
-                                .unwrap_or_else(|| game_dir.clone())
-                        });
-                    ResolvedGameConfig {
-                        id: entry.id.clone(),
-                        name: entry.name.clone(),
-                        description: entry.description.clone(),
-                        game_dir,
-                        executable,
-                        working_dir,
-                        fallback_version: entry.fallback_version.clone(),
-                        args: entry.args.clone(),
-                        update: entry.update.clone(),
-                        legacy_layout: false,
-                    }
-                })
+                .map(|entry| self.resolve_game_entry(launcher_dir, entry))
                 .collect();
         }
 

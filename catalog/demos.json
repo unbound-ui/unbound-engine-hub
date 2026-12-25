@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-25T00:00:00Z",
+  "games": [
+    {
+      "id": "dev.unbound.vampire-survivor",
+      "name": "Vampire Survivor Demo",
+      "description": "Fast-paced survivor action demo powered by Unbound Engine. Downloads and updates online automatically.",
+      "executable": "survivor-demo.exe",
+      "github_repo": "unbound-ui/unbound-engine-demo-vampire-survivor",
+      "channel": "stable",
+      "target_platform": "windows-x64",
+      "auto_launch_when_up_to_date": false,
+      "category": "action",
+      "tags": ["3d", "survivor", "action"]
+    },
+    {
+      "id": "dev.unbound.diorama-demo",
+      "name": "3D Diorama Puzzle Demo",
+      "description": "3D puzzle & platformer showcase powered by Unbound Engine M3 (KCC, stairs, pushbox, moving platforms, and NavMesh).",
+      "executable": "diorama-demo.exe",
+      "github_repo": "unbound-ui/unbound-engine-demo-diorama",
+      "channel": "stable",
+      "target_platform": "windows-x64",
+      "auto_launch_when_up_to_date": false,
+      "category": "puzzle",
+      "tags": ["3d", "puzzle", "platformer"]
+    },
+    {
+      "id": "dev.unbound.swarm-demo",
+      "name": "Swarm Arena 1024 Demo",
+      "description": "1024-unit FlowField swarm action showcase powered by Unbound Engine M3. Downloads and updates online automatically.",
+      "executable": "swarm-demo.exe",
+      "github_repo": "unbound-ui/unbound-engine-demo-swarm",
+      "channel": "stable",
+      "target_platform": "windows-x64",
+      "auto_launch_when_up_to_date": false,
+      "category": "simulation",
+      "tags": ["3d", "swarm", "flowfield"]
+    }
+  ]
+}
