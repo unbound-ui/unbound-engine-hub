@@ -1,6 +1,6 @@
 {
   "tool": "pengj-templates",
-  "version": "0.1.0",
+  "version": "0.98.1",
   "project_name": "unbound-engine-hub",
   "layers": [
     "common",
@@ -104,9 +104,9 @@
     ".agents/skills/git-workflow/scripts/manage-sync-backups.ps1": "8b78c7eaa3f3363ece03d1480a10605f46c32e36c5b0b68ac7d37891f3026bd4",
     ".agents/skills/git-workflow/scripts/show-branch-topology.ps1": "2f163aa2a5ad26d2f57f47ecd44604146a4d3bfb574d81940c2a018dbd7fd0a3",
     ".agents/skills/git-workflow/scripts/sync-branch.ps1": "4ff62d0cb294eb97fd4d75058ffa729717a7905841cff04d7b7eda6bbd1c9591",
-    ".agents/skills/go/SKILL.md": "df58ca67fe0abe6fac1938766edd33b2082065c56c2974acd5243d5aa27072b2",
+    ".agents/skills/go/SKILL.md": "1b5f05a36cc5bee0905064321dbe852970a1ed1168504df6aa3ef21c471f8925",
     ".agents/skills/go/references/cross-repo-topology.md": "6e0603983e7ee70b7e08fdf60c1c453e4c1cbc789f5411985cd83294e200ded4",
-    ".agents/skills/go/references/decision-and-evidence.md": "44dc043eab2152f6605eba31e98bfd37b43c6ae4fb87ede7bac80908551c73e0",
+    ".agents/skills/go/references/decision-and-evidence.md": "985bffdbc57026c0e9ed3d754961ae0a6a8926cabb2f2cfb8e40eb8a49ccc363",
     ".agents/skills/go/references/subagent-relay.md": "b89cac25ce7d5a134db51b3c3232e4073f23267d7f8f2182d9ac7e6d7639a6d4",
     ".agents/skills/go/references/tier-workflows.md": "112d6a25c9e06c947c17e01430d3258db75f4f0712f3f5fa033c6d36995febac",
     ".agents/skills/go/references/worker-playbook.md": "89ed21b730425c093ec000a02dc4a8ecc305bd157061d48af64ab55fc74ebb98",
@@ -260,7 +260,7 @@
     ".pengj-templates/test-partitions.toml": "6185b1c4f631e8d2bb84d367feeee34db4251a4fe8b96f3a6249f0466f7b8e92",
     ".vscode/extensions.json": "c7cb87ed3321bc2a3f9d71ebf6b46e4e12b92b6c03ff22af5c08a0a86cc94dec",
     ".vscode/settings.json": "8000c414d5a773119d08adfb54925fbbf6a2bbed6f47e32a05c1f82d542323a3",
-    "AGENTS.md": "3001fdd0ec58870767333ea592278ad5198d4427c3da939f9bc62a9d46ef39e5",
+    "AGENTS.md": "ced981591c1fad342b615db5f7ea42acc5045df8c3b415f7cf1d2deafb6c353f",
     "CONTRIBUTING.md": "5a7f34cff1ba09c2e45fe69766e5324a5dd9337a327b6aa47bb76baed8eab58e",
     "Cargo.toml": "8ada794c7acfe447ed451b8941270ade462be23b86a488600d771b865ee6a4f0",
     "justfile": "2a66419b800a7c25c0851957afc48aafed2f5105589d0ef68ff080638264dd1f",
