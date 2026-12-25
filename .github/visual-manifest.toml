@@ -97,7 +97,7 @@ description = "1080p 默认启动主界面终态"
 viewport = "1920x1080"
 overlay = false
 states = [
-  { id = "default", description = "默认启动主视图", media = "webp", script = "scripts/visual/capture-main-overview.mjs" },
+  { id = "default", description = "默认启动主视图", media = "webp", script = "node .agents/skills/unbound-ui-visual/scripts/capture-unbound-app.mjs" },
 ]
 flows = [
   # { id = "primary-interaction", description = "核心交互操作录屏", media = "mp4", script = "scripts/visual/record-primary-interaction.mjs" },
