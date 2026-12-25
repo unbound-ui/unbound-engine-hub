@@ -28,6 +28,24 @@ pub const DEFAULT_GAME_NAME: &str = "Vampire Survivor Demo";
 /// 默认内置预配置演示游戏仓库。
 pub const DEFAULT_GAME_GITHUB_REPO: &str = "unbound-ui/unbound-engine-demo-vampire-survivor";
 
+/// 默认内置 3D 立体箱庭解谜演示游戏标识（3D Diorama Puzzle Demo）。
+pub const DEFAULT_DIORAMA_GAME_ID: &str = "dev.unbound.diorama-demo";
+
+/// 默认内置 3D 立体箱庭解谜演示游戏名称。
+pub const DEFAULT_DIORAMA_GAME_NAME: &str = "3D Diorama Puzzle Demo";
+
+/// 默认内置 3D 立体箱庭解谜演示游戏仓库。
+pub const DEFAULT_DIORAMA_GAME_GITHUB_REPO: &str = "unbound-ui/unbound-engine-demo-diorama";
+
+/// 默认内置 1024 群体流场竞技场演示游戏标识（Swarm Arena 1024 Demo）。
+pub const DEFAULT_SWARM_GAME_ID: &str = "dev.unbound.swarm-demo";
+
+/// 默认内置 1024 群体流场竞技场演示游戏名称。
+pub const DEFAULT_SWARM_GAME_NAME: &str = "Swarm Arena 1024 Demo";
+
+/// 默认内置 1024 群体流场竞技场演示游戏仓库。
+pub const DEFAULT_SWARM_GAME_GITHUB_REPO: &str = "unbound-ui/unbound-engine-demo-swarm";
+
 /// 默认内置 Engine Hub 自更新仓库。
 pub const DEFAULT_LAUNCHER_GITHUB_REPO: &str = "unbound-ui/unbound-engine-hub";
 
@@ -470,36 +488,67 @@ pub fn parse_release_channel(raw: &str) -> ReleaseChannel {
 }
 
 impl LauncherConfig {
-    /// 构造零配置开箱即用的独立启动器默认配置（预置 Unbound Survivor 与启动器自更新轨道）。
+    /// 构造默认在线更新的独立演示游戏条目。
+    fn default_demo_entry(
+        id: &str,
+        name: &str,
+        description: &str,
+        executable: &str,
+        github_repo: &str,
+    ) -> GameEntryConfig {
+        GameEntryConfig {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            description: description.to_owned(),
+            executable: executable.to_owned(),
+            working_dir: None,
+            install_dir: None,
+            fallback_version: "0.0.0".to_owned(),
+            args: Vec::new(),
+            update: GameUpdateSection {
+                enabled: true,
+                github_repo: Some(github_repo.to_owned()),
+                channel: default_channel(),
+                target_platform: default_game_platform(),
+                manifest_url_override: None,
+                asset_base_url: None,
+                ed25519_public_key_hex: None,
+                fast_check_timeout_ms: DEFAULT_FAST_CHECK_TIMEOUT_MS,
+                auto_launch_when_up_to_date: false,
+            },
+        }
+    }
+
+    /// 构造零配置开箱即用的独立启动器默认配置（预置全部 3 个独立可玩 Demo 与启动器自更新轨道）。
     #[must_use]
     pub fn default_standalone() -> Self {
         Self {
             schema_version: LAUNCHER_CONFIG_SCHEMA_VERSION,
             app: AppSection::default(),
             game_update: GameUpdateSection::default(),
-            games: vec![GameEntryConfig {
-                id: DEFAULT_GAME_ID.to_owned(),
-                name: DEFAULT_GAME_NAME.to_owned(),
-                description:
-                    "Fast-paced survivor action demo powered by Unbound Engine. Downloads and updates online automatically."
-                        .to_owned(),
-                executable: "survivor-demo.exe".to_owned(),
-                working_dir: None,
-                install_dir: None,
-                fallback_version: "0.0.0".to_owned(),
-                args: Vec::new(),
-                update: GameUpdateSection {
-                    enabled: true,
-                    github_repo: Some(DEFAULT_GAME_GITHUB_REPO.to_owned()),
-                    channel: default_channel(),
-                    target_platform: default_game_platform(),
-                    manifest_url_override: None,
-                    asset_base_url: None,
-                    ed25519_public_key_hex: None,
-                    fast_check_timeout_ms: DEFAULT_FAST_CHECK_TIMEOUT_MS,
-                    auto_launch_when_up_to_date: false,
-                },
-            }],
+            games: vec![
+                Self::default_demo_entry(
+                    DEFAULT_GAME_ID,
+                    DEFAULT_GAME_NAME,
+                    "Fast-paced survivor action demo powered by Unbound Engine. Downloads and updates online automatically.",
+                    "survivor-demo.exe",
+                    DEFAULT_GAME_GITHUB_REPO,
+                ),
+                Self::default_demo_entry(
+                    DEFAULT_DIORAMA_GAME_ID,
+                    DEFAULT_DIORAMA_GAME_NAME,
+                    "3D puzzle & platformer showcase powered by Unbound Engine M3 (KCC, stairs, pushbox, moving platforms, and NavMesh).",
+                    "diorama-demo.exe",
+                    DEFAULT_DIORAMA_GAME_GITHUB_REPO,
+                ),
+                Self::default_demo_entry(
+                    DEFAULT_SWARM_GAME_ID,
+                    DEFAULT_SWARM_GAME_NAME,
+                    "1024-unit FlowField swarm action showcase powered by Unbound Engine M3. Downloads and updates online automatically.",
+                    "swarm-demo.exe",
+                    DEFAULT_SWARM_GAME_GITHUB_REPO,
+                ),
+            ],
             launcher_update: LauncherUpdateSection {
                 enabled: true,
                 github_repo: Some(DEFAULT_LAUNCHER_GITHUB_REPO.to_owned()),
@@ -785,13 +834,73 @@ target_platform = "windows-x64"
         cfg.validate().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let games = cfg.resolve_games(dir.path());
-        assert_eq!(games.len(), 1);
-        assert_eq!(games[0].id, DEFAULT_GAME_ID);
-        assert_eq!(
-            games[0].update.github_repo.as_deref(),
-            Some(DEFAULT_GAME_GITHUB_REPO)
-        );
+        assert_eq!(games.len(), 3);
+
+        let expected = [
+            (
+                DEFAULT_GAME_ID,
+                DEFAULT_GAME_NAME,
+                "survivor-demo.exe",
+                DEFAULT_GAME_GITHUB_REPO,
+            ),
+            (
+                DEFAULT_DIORAMA_GAME_ID,
+                DEFAULT_DIORAMA_GAME_NAME,
+                "diorama-demo.exe",
+                DEFAULT_DIORAMA_GAME_GITHUB_REPO,
+            ),
+            (
+                DEFAULT_SWARM_GAME_ID,
+                DEFAULT_SWARM_GAME_NAME,
+                "swarm-demo.exe",
+                DEFAULT_SWARM_GAME_GITHUB_REPO,
+            ),
+        ];
+
+        let mut seen_ids = std::collections::HashSet::new();
+        let mut seen_dirs = std::collections::HashSet::new();
+        let mut seen_exes = std::collections::HashSet::new();
+        let mut seen_repos = std::collections::HashSet::new();
+
+        for (game, (exp_id, exp_name, exp_exe, exp_repo)) in games.iter().zip(expected) {
+            assert_eq!(game.id, exp_id);
+            assert_eq!(game.name, exp_name);
+            assert!(!game.description.trim().is_empty());
+            assert!(!game.legacy_layout);
+            assert!(game.executable.ends_with(exp_exe));
+            assert!(game.game_dir.ends_with(sanitize_app_id(exp_id)));
+            assert_ne!(game.game_dir, dir.path());
+            assert!(game.has_update_source());
+            assert!(game.update.enabled);
+            assert_eq!(game.update.github_repo.as_deref(), Some(exp_repo));
+            assert_eq!(game.update.channel, "stable");
+            assert_eq!(game.update.target_platform, "windows-x64");
+            assert!(!game.update.auto_launch_when_up_to_date);
+
+            assert!(seen_ids.insert(game.id.as_str()));
+            assert!(seen_dirs.insert(game.game_dir.clone()));
+            assert!(seen_exes.insert(game.executable.clone()));
+            assert!(seen_repos.insert(exp_repo));
+        }
+
         assert!(cfg.launcher_update.enabled);
+        assert_eq!(
+            cfg.launcher_update.github_repo.as_deref(),
+            Some(DEFAULT_LAUNCHER_GITHUB_REPO)
+        );
+    }
+
+    #[test]
+    fn from_file_or_default_without_launcher_toml_exposes_all_three_demos() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing_cfg = dir.path().join("launcher.toml");
+        assert!(!missing_cfg.exists());
+
+        let cfg = LauncherConfig::from_file_or_default(&missing_cfg).unwrap();
+        assert_eq!(cfg.games.len(), 3);
+        assert_eq!(cfg.games[0].id, DEFAULT_GAME_ID);
+        assert_eq!(cfg.games[1].id, DEFAULT_DIORAMA_GAME_ID);
+        assert_eq!(cfg.games[2].id, DEFAULT_SWARM_GAME_ID);
     }
 
     #[test]
