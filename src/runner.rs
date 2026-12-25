@@ -977,20 +977,20 @@ mod tests {
     }
 
     #[test]
-    fn default_three_demos_have_isolated_install_and_update_cache_dirs() {
+    fn default_two_demos_have_isolated_install_and_update_cache_dirs() {
         let dir = tempfile::tempdir().unwrap();
         let launcher_dir = dir.path().join("hub");
         fs::create_dir_all(&launcher_dir).unwrap();
 
         let cfg = LauncherConfig::default_standalone();
         let games = cfg.resolve_games(&launcher_dir);
-        assert_eq!(games.len(), 3);
+        assert_eq!(games.len(), 2);
 
         let update_dirs: std::collections::HashSet<PathBuf> = games
             .iter()
             .map(|g| resolve_updates_dir_for_id(&launcher_dir, &g.id))
             .collect();
-        assert_eq!(update_dirs.len(), 3);
+        assert_eq!(update_dirs.len(), 2);
 
         // 仅在临时目录模拟第 2 个 Demo 安装，验证互不干扰。
         let isolated_root = dir.path().join("demos");
@@ -1023,10 +1023,6 @@ mod tests {
             GameInstallState::Installed {
                 version: "0.3.0".to_owned()
             }
-        );
-        assert_eq!(
-            detect_game_install_state(&launcher_dir, &isolated_games[2]),
-            GameInstallState::NotInstalled
         );
     }
 }

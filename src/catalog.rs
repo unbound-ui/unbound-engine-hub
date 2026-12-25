@@ -735,9 +735,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use crate::config::{
-        DEFAULT_DIORAMA_GAME_ID, DEFAULT_GAME_ID, DEFAULT_SWARM_GAME_ID, sanitize_app_id,
-    };
+    use crate::config::{DEFAULT_DIORAMA_GAME_ID, DEFAULT_GAME_ID, sanitize_app_id};
 
     struct MockResponse {
         status_line: String,
@@ -800,7 +798,7 @@ mod tests {
         (url, handle)
     }
 
-    fn sample_four_demo_catalog_json() -> String {
+    fn sample_three_demo_catalog_json() -> String {
         serde_json::json!({
             "schema_version": 1,
             "updated_at": "2026-12-25T12:00:00Z",
@@ -826,16 +824,6 @@ mod tests {
                     "auto_launch_when_up_to_date": false
                 },
                 {
-                    "id": DEFAULT_SWARM_GAME_ID,
-                    "name": "Swarm Arena 1024 Demo",
-                    "description": "Swarm showcase.",
-                    "executable": "swarm-demo.exe",
-                    "github_repo": "unbound-ui/unbound-engine-demo-swarm",
-                    "channel": "stable",
-                    "target_platform": "windows-x64",
-                    "auto_launch_when_up_to_date": false
-                },
-                {
                     "id": "dev.unbound.racing-demo",
                     "name": "Arcade Racing Demo",
                     "description": "Brand new remote-discovered 3D racing demo.",
@@ -856,7 +844,7 @@ mod tests {
     fn bundled_catalog_is_single_source_of_truth_with_default_standalone() {
         let bundled = bundled_catalog();
         assert_eq!(bundled.schema_version, CATALOG_SCHEMA_VERSION);
-        assert_eq!(bundled.games.len(), 3);
+        assert_eq!(bundled.games.len(), 2);
 
         let standalone = LauncherConfig::default_standalone();
         assert_eq!(standalone.games.len(), bundled.games.len());
@@ -879,10 +867,10 @@ mod tests {
     }
 
     #[test]
-    fn remote_fetch_discovers_fourth_demo_caches_atomically_and_handles_304() {
+    fn remote_fetch_discovers_third_demo_caches_atomically_and_handles_304() {
         let dir = tempfile::tempdir().unwrap();
         let cache_path = dir.path().join(CATALOG_CACHE_FILENAME);
-        let body = sample_four_demo_catalog_json();
+        let body = sample_three_demo_catalog_json();
         let seen_if_none_match = Arc::new(AtomicUsize::new(0));
         let seen_clone = Arc::clone(&seen_if_none_match);
 
@@ -918,8 +906,8 @@ mod tests {
         let first = fetch_remote_catalog(&url, Duration::from_secs(4), &cache_path).unwrap();
         match first {
             CatalogFetchOutcome::Updated { catalog, etag } => {
-                assert_eq!(catalog.games.len(), 4);
-                assert_eq!(catalog.games[3].id, "dev.unbound.racing-demo");
+                assert_eq!(catalog.games.len(), 3);
+                assert_eq!(catalog.games[2].id, "dev.unbound.racing-demo");
                 assert_eq!(etag.as_deref(), Some("\"catalog-v4\""));
             }
             other => panic!("expected Updated outcome, got {other:?}"),
@@ -928,30 +916,30 @@ mod tests {
         assert!(cache_path.is_file());
         let cached = read_catalog_cache(&cache_path).expect("cache file must be readable");
         assert_eq!(cached.etag.as_deref(), Some("\"catalog-v4\""));
-        assert_eq!(cached.catalog.games.len(), 4);
+        assert_eq!(cached.catalog.games.len(), 3);
 
         // Second request must send If-None-Match and handle 304 Not Modified cleanly.
         let second = fetch_remote_catalog(&url, Duration::from_secs(4), &cache_path).unwrap();
         match second {
             CatalogFetchOutcome::NotModified { catalog } => {
-                assert_eq!(catalog.games.len(), 4);
-                assert_eq!(catalog.games[3].id, "dev.unbound.racing-demo");
+                assert_eq!(catalog.games.len(), 3);
+                assert_eq!(catalog.games[2].id, "dev.unbound.racing-demo");
             }
             other => panic!("expected NotModified outcome, got {other:?}"),
         }
         handle.join().unwrap();
         assert_eq!(seen_if_none_match.load(Ordering::SeqCst), 1);
 
-        // Newly discovered 4th demo resolves to its own isolated install directory.
+        // Newly discovered 3rd demo resolves to its own isolated install directory.
         let cfg = LauncherConfig::default_standalone();
         let resolved = resolve_merged_games(&cfg, dir.path(), &cached.catalog);
-        assert_eq!(resolved.len(), 4);
+        assert_eq!(resolved.len(), 3);
         assert!(
-            resolved[3]
+            resolved[2]
                 .game_dir
                 .ends_with(sanitize_app_id("dev.unbound.racing-demo"))
         );
-        assert!(resolved[3].executable.ends_with("racing-demo.exe"));
+        assert!(resolved[2].executable.ends_with("racing-demo.exe"));
     }
 
     #[test]
@@ -959,7 +947,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cache_path = dir.path().join(CATALOG_CACHE_FILENAME);
 
-        // 1. No cache + HTTP 500 -> falls back to bundled 3 demos.
+        // 1. No cache + HTTP 500 -> falls back to bundled 2 demos.
         let (url_500, h1) = spawn_mock_http_server(
             |_headers, _| MockResponse {
                 status_line: "HTTP/1.1 500 Internal Server Error".to_owned(),
@@ -976,10 +964,10 @@ mod tests {
         let res1 = refresh_catalog_with_fallback(&settings_500, &cache_path);
         h1.join().unwrap();
         assert_eq!(res1.layer, CatalogLayer::Bundled);
-        assert_eq!(res1.catalog.games.len(), 3);
+        assert_eq!(res1.catalog.games.len(), 2);
 
-        // 2. Seed valid 4-demo cache on disk.
-        let four_demo = parse_and_validate_catalog(&sample_four_demo_catalog_json()).unwrap();
+        // 2. Seed valid 3-demo cache on disk.
+        let three_demo = parse_and_validate_catalog(&sample_three_demo_catalog_json()).unwrap();
         write_catalog_cache_atomic(
             &cache_path,
             &CatalogCacheFile {
@@ -987,12 +975,12 @@ mod tests {
                 source_url: "https://example.com/demos.json".to_owned(),
                 etag: Some("\"seed\"".to_owned()),
                 fetched_at_unix_secs: 1,
-                catalog: four_demo,
+                catalog: three_demo,
             },
         )
         .unwrap();
 
-        // 3. Invalid JSON from remote -> degrades to cached 4 demos without corrupting cache.
+        // 3. Invalid JSON from remote -> degrades to cached 3 demos without corrupting cache.
         let (url_bad_json, h2) = spawn_mock_http_server(
             |_headers, _| MockResponse {
                 status_line: "HTTP/1.1 200 OK".to_owned(),
@@ -1009,9 +997,9 @@ mod tests {
         let res2 = refresh_catalog_with_fallback(&settings_bad_json, &cache_path);
         h2.join().unwrap();
         assert_eq!(res2.layer, CatalogLayer::Cache);
-        assert_eq!(res2.catalog.games.len(), 4);
+        assert_eq!(res2.catalog.games.len(), 3);
 
-        // 4. Connection refused (unbound local port) -> degrades to cached 4 demos.
+        // 4. Connection refused (unbound local port) -> degrades to cached 3 demos.
         let closed_listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let closed_port = closed_listener.local_addr().unwrap().port();
         drop(closed_listener);
@@ -1022,7 +1010,7 @@ mod tests {
         };
         let res3 = refresh_catalog_with_fallback(&settings_offline, &cache_path);
         assert_eq!(res3.layer, CatalogLayer::Cache);
-        assert_eq!(res3.catalog.games.len(), 4);
+        assert_eq!(res3.catalog.games.len(), 3);
     }
 
     #[test]
@@ -1070,7 +1058,7 @@ mod tests {
                 "github_repo `{bad_repo}` must be rejected"
             );
         }
-        assert!(validate_github_repo("unbound-ui/unbound-engine-demo-swarm").is_ok());
+        assert!(validate_github_repo("unbound-ui/unbound-engine-demo-diorama").is_ok());
 
         // Duplicate game IDs.
         let dup_json = serde_json::json!({
@@ -1150,11 +1138,11 @@ github_repo = "my-fork/sandbox"
         assert!(cfg.has_explicit_local_games());
         assert!(!cfg.is_legacy_single_app());
 
-        let remote = parse_and_validate_catalog(&sample_four_demo_catalog_json()).unwrap();
+        let remote = parse_and_validate_catalog(&sample_three_demo_catalog_json()).unwrap();
         let resolved = resolve_merged_games(&cfg, dir.path(), &remote);
 
-        // 4 remote demos (1 overridden by local) + 1 extra custom local demo = 5 total.
-        assert_eq!(resolved.len(), 5);
+        // 3 remote demos (1 overridden by local) + 1 extra custom local demo = 4 total.
+        assert_eq!(resolved.len(), 4);
         assert_eq!(resolved[0].id, DEFAULT_GAME_ID);
         assert_eq!(resolved[0].name, "My Local Survivor Override");
         assert!(resolved[0].executable.ends_with("local-survivor.exe"));
@@ -1163,7 +1151,7 @@ github_repo = "my-fork/sandbox"
             Some("my-fork/survivor")
         );
 
-        // Remote-only 4th demo is included.
+        // Remote-only 3rd demo is included.
         assert!(resolved.iter().any(|g| g.id == "dev.unbound.racing-demo"));
         // Custom local demo is preserved.
         let custom = resolved

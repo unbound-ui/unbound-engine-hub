@@ -2520,23 +2520,23 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_lists_and_switches_all_three_default_demos() {
+    fn sidebar_lists_and_switches_all_two_default_demos() {
         let (_dir, mut rt) = build_test_runtime();
 
-        assert_eq!(rt.state().games.len(), 3);
+        assert_eq!(rt.state().games.len(), 2);
         assert_eq!(rt.state().selected_nav_id, NAV_GAME_BASE);
         assert_eq!(rt.state().selected_game_index(), Some(0));
 
-        // 校验 3 个内置 Demo 各自拥有独立隔离安装目录，互不重叠。
+        // 校验 2 个内置 Demo 各自拥有独立隔离安装目录，互不重叠。
         let unique_dirs: std::collections::HashSet<PathBuf> = rt
             .state()
             .games
             .iter()
             .map(|g| g.config.game_dir.clone())
             .collect();
-        assert_eq!(unique_dirs.len(), 3);
+        assert_eq!(unique_dirs.len(), 2);
 
-        // 切换到「更新」页验证 3 个托管 Demo 条目全部渲染且独立存在。
+        // 切换到「更新」页验证 2 个托管 Demo 条目全部渲染且独立存在。
         let nav_rect = rt
             .widget_rect(keys::NAV_VIEW)
             .expect("NAV_VIEW must be laid out");
@@ -2544,7 +2544,7 @@ mod tests {
         click_point(&mut rt, updates_footer_pos);
         assert_eq!(rt.state().selected_nav_id, NAV_UPDATES_ID);
 
-        for idx in 0..3u64 {
+        for idx in 0..2u64 {
             let row_rect = rt
                 .widget_rect(keys::MANAGED_APP_ROW_BASE + idx)
                 .expect("managed app row must render for each demo");
@@ -2554,11 +2554,10 @@ mod tests {
             );
         }
 
-        // 依次点击左侧导航栏中的 3 个 Demo 条目（顶部为 Header，下方依次为第 0/1/2 项）并验证切换生效。
+        // 依次点击左侧导航栏中的 2 个 Demo 条目（顶部为 Header，下方依次为第 0/1 项）并验证切换生效。
         let nav_item_positions = [
             Vec2::new(nav_rect.origin.x + 80.0, nav_rect.origin.y + 52.0),
             Vec2::new(nav_rect.origin.x + 80.0, nav_rect.origin.y + 92.0),
-            Vec2::new(nav_rect.origin.x + 80.0, nav_rect.origin.y + 132.0),
         ];
         for (expected_idx, pos) in nav_item_positions.into_iter().enumerate() {
             click_point(&mut rt, pos);
@@ -2578,8 +2577,8 @@ mod tests {
     fn dynamic_remote_catalog_update_renders_new_demo_in_sidebar_and_updates_page() {
         let (_dir, mut rt) = build_test_runtime();
 
-        // Start with 3 bundled demos and select the 2nd demo (diorama-demo).
-        assert_eq!(rt.state().games.len(), 3);
+        // Start with 2 bundled demos and select the 2nd demo (diorama-demo).
+        assert_eq!(rt.state().games.len(), 2);
         let nav_rect = rt
             .widget_rect(keys::NAV_VIEW)
             .expect("NAV_VIEW must be laid out");
@@ -2590,14 +2589,14 @@ mod tests {
         assert_eq!(rt.state().selected_game_index(), Some(1));
         let selected_id_before = rt.state().games[1].config.id.clone();
 
-        // Simulate receiving a refreshed remote catalog with a newly published 4th demo.
+        // Simulate receiving a refreshed remote catalog with a newly published 3rd demo.
         let mut updated_catalog = crate::catalog::bundled_catalog();
         updated_catalog
             .games
             .push(crate::catalog::CatalogGameEntry {
                 id: "dev.unbound.racing-demo".to_owned(),
                 name: "Arcade Racing Demo".to_owned(),
-                description: "Dynamically discovered 4th demo without recompilation.".to_owned(),
+                description: "Dynamically discovered 3rd demo without recompilation.".to_owned(),
                 executable: "racing-demo.exe".to_owned(),
                 working_dir: None,
                 github_repo: "unbound-ui/unbound-engine-demo-racing".to_owned(),
@@ -2626,11 +2625,11 @@ mod tests {
         });
         let _ = rt.frame(0.016);
 
-        // 4th demo is dynamically merged with its own isolated install dir, while selection stays stable.
-        assert_eq!(rt.state().games.len(), 4);
-        assert_eq!(rt.state().games[3].config.id, "dev.unbound.racing-demo");
+        // 3rd demo is dynamically merged with its own isolated install dir, while selection stays stable.
+        assert_eq!(rt.state().games.len(), 3);
+        assert_eq!(rt.state().games[2].config.id, "dev.unbound.racing-demo");
         assert!(
-            rt.state().games[3]
+            rt.state().games[2]
                 .config
                 .game_dir
                 .ends_with("dev.unbound.racing-demo")
@@ -2644,23 +2643,23 @@ mod tests {
             selected_id_before
         );
 
-        // Updates page must dynamically render all 4 managed demos.
+        // Updates page must dynamically render all 3 managed demos.
         let updates_footer_pos = Vec2::new(nav_rect.origin.x + 80.0, nav_rect.max().y - 68.0);
         click_point(&mut rt, updates_footer_pos);
         assert_eq!(rt.state().selected_nav_id, NAV_UPDATES_ID);
-        for idx in 0..4u64 {
+        for idx in 0..3u64 {
             assert!(
                 rt.widget_rect(keys::MANAGED_APP_ROW_BASE + idx).is_some(),
                 "managed app row {idx} must render after remote catalog refresh"
             );
         }
 
-        // Clicking the 4th demo in the sidebar switches to it and renders its detail page.
+        // Clicking the 3rd demo in the sidebar switches to it and renders its detail page.
         click_point(
             &mut rt,
-            Vec2::new(nav_rect.origin.x + 80.0, nav_rect.origin.y + 172.0),
+            Vec2::new(nav_rect.origin.x + 80.0, nav_rect.origin.y + 132.0),
         );
-        assert_eq!(rt.state().selected_game_index(), Some(3));
+        assert_eq!(rt.state().selected_game_index(), Some(2));
         assert!(rt.widget_rect(keys::BTN_PRIMARY).is_some());
     }
 }

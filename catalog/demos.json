@@ -25,18 +25,6 @@
       "auto_launch_when_up_to_date": false,
       "category": "puzzle",
       "tags": ["3d", "puzzle", "platformer"]
-    },
-    {
-      "id": "dev.unbound.swarm-demo",
-      "name": "Swarm Arena 1024 Demo",
-      "description": "1024-unit FlowField swarm action showcase powered by Unbound Engine M3. Downloads and updates online automatically.",
-      "executable": "swarm-demo.exe",
-      "github_repo": "unbound-ui/unbound-engine-demo-swarm",
-      "channel": "stable",
-      "target_platform": "windows-x64",
-      "auto_launch_when_up_to_date": false,
-      "category": "simulation",
-      "tags": ["3d", "swarm", "flowfield"]
     }
   ]
 }

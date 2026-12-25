@@ -37,15 +37,6 @@ pub const DEFAULT_DIORAMA_GAME_NAME: &str = "3D Diorama Puzzle Demo";
 /// 默认内置 3D 立体箱庭解谜演示游戏仓库。
 pub const DEFAULT_DIORAMA_GAME_GITHUB_REPO: &str = "unbound-ui/unbound-engine-demo-diorama";
 
-/// 默认内置 1024 群体流场竞技场演示游戏标识（Swarm Arena 1024 Demo）。
-pub const DEFAULT_SWARM_GAME_ID: &str = "dev.unbound.swarm-demo";
-
-/// 默认内置 1024 群体流场竞技场演示游戏名称。
-pub const DEFAULT_SWARM_GAME_NAME: &str = "Swarm Arena 1024 Demo";
-
-/// 默认内置 1024 群体流场竞技场演示游戏仓库。
-pub const DEFAULT_SWARM_GAME_GITHUB_REPO: &str = "unbound-ui/unbound-engine-demo-swarm";
-
 /// 默认内置 Engine Hub 自更新仓库。
 pub const DEFAULT_LAUNCHER_GITHUB_REPO: &str = "unbound-ui/unbound-engine-hub";
 
@@ -849,7 +840,7 @@ target_platform = "windows-x64"
         cfg.validate().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let games = cfg.resolve_games(dir.path());
-        assert_eq!(games.len(), 3);
+        assert_eq!(games.len(), 2);
 
         let expected = [
             (
@@ -863,12 +854,6 @@ target_platform = "windows-x64"
                 DEFAULT_DIORAMA_GAME_NAME,
                 "diorama-demo.exe",
                 DEFAULT_DIORAMA_GAME_GITHUB_REPO,
-            ),
-            (
-                DEFAULT_SWARM_GAME_ID,
-                DEFAULT_SWARM_GAME_NAME,
-                "swarm-demo.exe",
-                DEFAULT_SWARM_GAME_GITHUB_REPO,
             ),
         ];
 
@@ -906,16 +891,15 @@ target_platform = "windows-x64"
     }
 
     #[test]
-    fn from_file_or_default_without_launcher_toml_exposes_all_three_demos() {
+    fn from_file_or_default_without_launcher_toml_exposes_all_two_demos() {
         let dir = tempfile::tempdir().unwrap();
         let missing_cfg = dir.path().join("launcher.toml");
         assert!(!missing_cfg.exists());
 
         let cfg = LauncherConfig::from_file_or_default(&missing_cfg).unwrap();
-        assert_eq!(cfg.games.len(), 3);
+        assert_eq!(cfg.games.len(), 2);
         assert_eq!(cfg.games[0].id, DEFAULT_GAME_ID);
         assert_eq!(cfg.games[1].id, DEFAULT_DIORAMA_GAME_ID);
-        assert_eq!(cfg.games[2].id, DEFAULT_SWARM_GAME_ID);
     }
 
     #[test]
