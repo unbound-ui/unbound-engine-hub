@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use unbound_abi::{Align, Dim, Edges, RawNodeDesc};
 use unbound_app::window_runner::WindowedRunner;
 use unbound_app::{
-    AppContext, AppEvent, Application, DirtyFlags, EventOutcome, ScrollViewConfig, SectionDensity,
-    ViewBuilder, WindowCommand,
+    AppContext, AppEvent, Application, DirtyFlags, EventOutcome, SectionDensity, ViewBuilder,
+    WindowCommand,
 };
 use unbound_icons::FluentIcon;
 use unbound_math::Rect;
@@ -22,7 +22,6 @@ use unbound_platform::{
     WindowPosition, system_prefers_dark_mode,
 };
 use unbound_theme::Token;
-use unbound_updater::UpdateCheckSummary;
 use unbound_widgets::{
     AlertDesc, BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant,
     NAVIGATION_VIEW_SETTINGS_ID, NavigationViewBackButtonVisible, NavigationViewDesc,
@@ -33,14 +32,13 @@ use unbound_widgets::{
 
 use crate::catalog::{
     DemoCatalog, default_catalog_cache_path, effective_catalog_settings, load_initial_catalog,
-    refresh_catalog_with_fallback, resolve_merged_games,
+    refresh_catalog_with_client, refresh_catalog_with_fallback, resolve_merged_games,
 };
 use crate::config::{LauncherConfig, ResolvedGameConfig};
 use crate::runner::{
-    FastCheckOutcome, GameInstallState, LAUNCHER_VERSION, check_game_update_with_timeout,
-    check_launcher_self_update, detect_game_install_state, download_and_handoff_launcher_update,
-    format_bytes, install_or_update_game, launch_game_process, open_folder_in_file_manager,
-    uninstall_game,
+    FastCheckOutcome, GameInstallState, LAUNCHER_VERSION, check_game_update_with_profile,
+    detect_game_install_state, format_bytes, install_or_update_game_with_profile,
+    launch_game_process, open_folder_in_file_manager, uninstall_game,
 };
 use crate::settings::{LauncherCloseAction, LauncherSettingsHost};
 use crate::tray::{
@@ -54,7 +52,6 @@ const MIN_WINDOW_WIDTH: u32 = 800;
 const MIN_WINDOW_HEIGHT: u32 = 540;
 const TITLE_BAR_HEIGHT: f32 = 38.0;
 const NAV_PANE_WIDTH: f32 = 248.0;
-const CONTENT_MAX_WIDTH: f32 = 960.0;
 const PRIMARY_CTA_MIN_WIDTH: f32 = 148.0;
 
 const EVT_DRAIN: u64 = 1;
@@ -62,7 +59,6 @@ const EVT_TRAY: u64 = 2;
 const EVT_TICK: u64 = 3;
 
 const NAV_GAME_BASE: u64 = 1_000;
-const NAV_UPDATES_ID: u64 = 9_000;
 
 mod keys {
     pub const ROOT_COLUMN: u64 = 1;
@@ -70,7 +66,6 @@ mod keys {
     pub const NAV_VIEW: u64 = 20;
     pub const CONTENT_PANE: u64 = 25;
     pub const CONTENT_SCROLL: u64 = 26;
-    pub const CONTENT_HOST: u64 = 30;
     pub const PAGE_HEADER: u64 = 31;
     pub const STATUS_BADGE: u64 = 33;
     pub const ACTION_ROW: u64 = 40;
@@ -83,8 +78,6 @@ mod keys {
     pub const SECTION_STACK: u64 = 55;
     pub const SEC_OVERVIEW: u64 = 56;
     pub const SEC_NOTES: u64 = 57;
-    pub const SEC_HUB_STATUS: u64 = 58;
-    pub const SEC_MANAGED_APPS: u64 = 59;
     pub const PROGRESS_PANEL: u64 = 60;
     pub const PROGRESS_STATUS: u64 = 61;
     pub const PROGRESS_DETAIL: u64 = 62;
@@ -99,15 +92,6 @@ mod keys {
     pub const ALERT_BOX: u64 = 70;
     pub const NOTES_CARD: u64 = 80;
     pub const NOTES_LINE_BASE: u64 = 8_000;
-    pub const LAUNCHER_VERSION_TEXT: u64 = 90;
-    pub const LAUNCHER_POLL_TEXT: u64 = 91;
-    pub const LAUNCHER_STATUS_TEXT: u64 = 92;
-    pub const BTN_CHECK_ALL: u64 = 93;
-    pub const BTN_UPDATE_LAUNCHER: u64 = 94;
-    pub const MANAGED_APPS_CARD: u64 = 95;
-    pub const MANAGED_APP_ROW_BASE: u64 = 9_000;
-    pub const MANAGED_APP_NAME_BASE: u64 = 9_200;
-    pub const MANAGED_APP_STATUS_BASE: u64 = 9_400;
     pub const EMPTY_STATE_CARD: u64 = 98;
     pub const EMPTY_STATE_TEXT: u64 = 99;
 }
@@ -171,21 +155,6 @@ enum DetailKind {
     Connecting,
     DownloadBytes { downloaded: u64, total: Option<u64> },
     DownloadSize(u64),
-    RestartingNotice,
-}
-
-#[derive(Debug, Clone)]
-enum LauncherStatusKind {
-    Ready,
-    Checking,
-    UpToDate,
-    UpdateAvailable {
-        target_version: String,
-        download_bytes: u64,
-    },
-    Downloading,
-    HandedOff,
-    Failed,
 }
 
 #[derive(Debug, Clone)]
@@ -196,12 +165,8 @@ enum WorkerMessage {
     GameChecked {
         game_id: String,
         install_state: GameInstallState,
-        outcome: FastCheckOutcome,
+        outcome: Box<FastCheckOutcome>,
         background: bool,
-    },
-    LauncherChecked {
-        summary: Option<UpdateCheckSummary>,
-        error: Option<String>,
     },
     GameProgress {
         game_id: String,
@@ -218,13 +183,6 @@ enum WorkerMessage {
         game_id: String,
         error: String,
     },
-    LauncherProgress {
-        ratio: f32,
-        downloaded_bytes: u64,
-        total_bytes: Option<u64>,
-    },
-    LauncherHandoffReady,
-    LauncherUpdateFailed(String),
 }
 
 #[derive(Debug, Clone)]
@@ -459,11 +417,6 @@ fn format_detail(detail: &DetailKind, zh: bool) -> Option<String> {
                 format!("Download size: {size}")
             })
         }
-        DetailKind::RestartingNotice => Some(if zh {
-            "更新包准备完成后将自动重启启动器。".to_owned()
-        } else {
-            "The Hub will restart automatically once staged.".to_owned()
-        }),
     }
 }
 
@@ -473,13 +426,6 @@ struct LauncherAppState {
     window_width: f32,
     window_height: f32,
     window_hidden: bool,
-    launcher_checking: bool,
-    launcher_updating: bool,
-    launcher_progress: f32,
-    launcher_status: LauncherStatusKind,
-    launcher_detail: DetailKind,
-    launcher_error: Option<String>,
-    launcher_update: Option<UpdateCheckSummary>,
     last_poll_at: Instant,
     running_game_index: Option<usize>,
     catalog_refreshing: bool,
@@ -496,70 +442,12 @@ impl LauncherAppState {
         }
     }
 
-    fn any_update_available(&self) -> bool {
-        self.launcher_update.is_some()
+    fn any_update_available(&self, has_launcher_update: bool) -> bool {
+        has_launcher_update
             || self
                 .games
                 .iter()
                 .any(|g| g.has_game_update() || g.requires_launcher_update().is_some())
-    }
-
-    fn format_launcher_status(&self, zh: bool) -> String {
-        match &self.launcher_status {
-            LauncherStatusKind::Ready => {
-                if zh {
-                    format!("Unbound Engine Hub v{LAUNCHER_VERSION} 运行正常。")
-                } else {
-                    format!("Unbound Engine Hub v{LAUNCHER_VERSION}.")
-                }
-            }
-            LauncherStatusKind::Checking => {
-                if zh {
-                    "正在检查启动器更新…".to_owned()
-                } else {
-                    "Checking for Hub updates...".to_owned()
-                }
-            }
-            LauncherStatusKind::UpToDate => {
-                if zh {
-                    format!("Unbound Engine Hub v{LAUNCHER_VERSION} 已是最新版本。")
-                } else {
-                    format!("Unbound Engine Hub v{LAUNCHER_VERSION} is up to date.")
-                }
-            }
-            LauncherStatusKind::UpdateAvailable {
-                target_version,
-                download_bytes,
-            } => {
-                let size = format_bytes(*download_bytes);
-                if zh {
-                    format!("发现启动器新版本 v{target_version}（{size}）。")
-                } else {
-                    format!("Hub v{target_version} available ({size}).")
-                }
-            }
-            LauncherStatusKind::Downloading => {
-                if zh {
-                    "正在下载启动器更新…".to_owned()
-                } else {
-                    "Downloading Hub update...".to_owned()
-                }
-            }
-            LauncherStatusKind::HandedOff => {
-                if zh {
-                    "已交接至外部更新程序，正在重启…".to_owned()
-                } else {
-                    "Handed off to external updater. Restarting...".to_owned()
-                }
-            }
-            LauncherStatusKind::Failed => {
-                if zh {
-                    "启动器更新失败。".to_owned()
-                } else {
-                    "Hub update failed.".to_owned()
-                }
-            }
-        }
     }
 }
 
@@ -577,7 +465,13 @@ struct StandaloneLauncherApp {
 impl StandaloneLauncherApp {
     fn new(options: LauncherWindowOptions) -> Self {
         let system_dark = system_prefers_dark_mode().unwrap_or(false);
-        let settings = LauncherSettingsHost::load_default(system_dark);
+        let settings = LauncherSettingsHost::load_default_with_updater(
+            system_dark,
+            &options.launcher_dir,
+            &options.current_exe,
+            &options.config,
+            None,
+        );
         Self::with_settings_and_cache(options, settings, default_catalog_cache_path())
     }
 
@@ -619,7 +513,6 @@ impl StandaloneLauncherApp {
     fn build_nav_desc(&self, state: &LauncherAppState) -> NavigationViewDesc {
         let zh = self.is_zh();
         let library_header = if zh { "应用与示例" } else { "Library" };
-        let updates_label = if zh { "更新" } else { "Updates" };
         let settings_label = if zh { "设置" } else { "Settings" };
 
         let mut menu_items = vec![NavigationViewMenuItem::Header(
@@ -628,19 +521,11 @@ impl StandaloneLauncherApp {
 
         // 遵循 visual-restraint-and-badges 规范：侧边栏游戏条目不挂长词 info_badge，避免与名称重叠。
         for (idx, game) in state.games.iter().enumerate() {
-            let item = NavigationViewItem::new(NAV_GAME_BASE + idx as u64, &game.config.name)
-                .with_icon(FluentIcon::Play);
+            let item =
+                NavigationViewItem::new(NAV_GAME_BASE + idx as u64, game.config.display_name(zh))
+                    .with_icon(FluentIcon::Play);
             menu_items.push(NavigationViewMenuItem::item(item));
         }
-
-        let mut updates_item =
-            NavigationViewItem::new(NAV_UPDATES_ID, updates_label).with_icon(FluentIcon::Sync);
-        if state.launcher_update.is_some() {
-            updates_item.info_badge = Some("1".to_owned());
-        }
-
-        let settings_item = NavigationViewItem::new(NAVIGATION_VIEW_SETTINGS_ID, settings_label)
-            .with_icon(FluentIcon::Settings);
 
         let nav_rect = Rect::new(
             0.0,
@@ -648,22 +533,19 @@ impl StandaloneLauncherApp {
             NAV_PANE_WIDTH,
             (state.window_height - TITLE_BAR_HEIGHT).max(200.0),
         );
-        let mut desc = NavigationViewDesc::new(nav_rect, menu_items).with_allow_reorder(false);
+        let mut desc = NavigationViewDesc::new(nav_rect, menu_items)
+            .with_allow_reorder(false)
+            .is_settings_visible(true)
+            .settings_label(settings_label);
         desc.pane_display_mode = NavigationViewPaneDisplayMode::Left;
         desc.open_pane_length = NAV_PANE_WIDTH;
         desc.is_pane_open = true;
         // 关闭左上角汉堡折叠按钮，避免与自定义标题栏左上角应用标题发生视觉重叠。
         desc.is_pane_toggle_button_visible = false;
         desc.is_back_button_visible = NavigationViewBackButtonVisible::Collapsed;
-        // 使用本地化 footer 条目承载设置入口，与框架设置页语言保持 100% 同步。
-        desc.is_settings_visible = false;
         desc.is_title_bar_auto_padding_enabled = false;
         desc.transparent_content = true;
         desc.selected_item_id = Some(state.selected_nav_id);
-        desc.footer_menu_items = vec![
-            NavigationViewMenuItem::item(updates_item),
-            NavigationViewMenuItem::item(settings_item),
-        ];
         desc
     }
 
@@ -692,20 +574,27 @@ impl StandaloneLauncherApp {
         let helper = self.options.config.launcher_update.updater_helper.clone();
         let offline = self.options.offline;
         let timeout = Duration::from_secs(15);
+        let profile = self.settings.active_network_profile();
         let queue = Arc::clone(&self.queue);
         let sender = ctx.event_sender();
 
         std::thread::spawn(move || {
             let install_state = detect_game_install_state(&launcher_dir, &game_cfg);
-            let outcome =
-                check_game_update_with_timeout(&launcher_dir, &game_cfg, &helper, offline, timeout);
+            let outcome = check_game_update_with_profile(
+                &launcher_dir,
+                &game_cfg,
+                &helper,
+                offline,
+                timeout,
+                profile,
+            );
             queue
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push_back(WorkerMessage::GameChecked {
                     game_id,
                     install_state,
-                    outcome,
+                    outcome: Box::new(outcome),
                     background,
                 });
             if let Some(ref tx) = sender {
@@ -728,11 +617,15 @@ impl StandaloneLauncherApp {
         state.catalog_refreshing = true;
 
         let cache_path = self.catalog_cache_path.clone();
+        let download_client = self.settings.build_download_client().ok();
         let queue = Arc::clone(&self.queue);
         let sender = ctx.event_sender();
 
         std::thread::spawn(move || {
-            let resolved = refresh_catalog_with_fallback(&settings, &cache_path);
+            let resolved = match download_client {
+                Some(ref client) => refresh_catalog_with_client(client, &settings, &cache_path),
+                None => refresh_catalog_with_fallback(&settings, &cache_path),
+            };
             queue
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -822,48 +715,20 @@ impl StandaloneLauncherApp {
         true
     }
 
-    fn spawn_check_launcher(&self, state: &mut LauncherAppState, ctx: &AppContext) {
-        if self.options.offline || state.launcher_checking || state.launcher_updating {
-            return;
-        }
-        state.launcher_checking = true;
-        state.launcher_error = None;
-        state.launcher_status = LauncherStatusKind::Checking;
-
-        let launcher_dir = self.options.launcher_dir.clone();
-        let config = self.options.config.clone();
-        let current_exe = self.options.current_exe.clone();
-        let queue = Arc::clone(&self.queue);
-        let sender = ctx.event_sender();
-
-        std::thread::spawn(move || {
-            let msg = match check_launcher_self_update(&launcher_dir, &config, &current_exe) {
-                Ok(summary) => WorkerMessage::LauncherChecked {
-                    summary,
-                    error: None,
-                },
-                Err(err) => WorkerMessage::LauncherChecked {
-                    summary: None,
-                    error: Some(err.to_string()),
-                },
-            };
-            queue
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push_back(msg);
-            if let Some(ref tx) = sender {
-                let _ = tx.send_custom(EVT_DRAIN, String::new());
-            }
-        });
-    }
-
-    fn spawn_check_all(&self, state: &mut LauncherAppState, background: bool, ctx: &AppContext) {
+    fn spawn_check_all(
+        &mut self,
+        state: &mut LauncherAppState,
+        background: bool,
+        ctx: &AppContext,
+    ) {
         state.last_poll_at = Instant::now();
         self.spawn_refresh_catalog(state, ctx);
         for idx in 0..state.games.len() {
             self.spawn_check_game(state, idx, background, ctx);
         }
-        self.spawn_check_launcher(state, ctx);
+        if !self.options.offline && !background {
+            self.settings.trigger_launcher_update_check();
+        }
     }
 
     fn spawn_install_or_update_game(
@@ -904,6 +769,7 @@ impl StandaloneLauncherApp {
         let game_cfg = game.config.clone();
         let game_id = game_cfg.id.clone();
         let helper = self.options.config.launcher_update.updater_helper.clone();
+        let profile = self.settings.active_network_profile();
         let queue = Arc::clone(&self.queue);
         let sender = ctx.event_sender();
 
@@ -926,11 +792,12 @@ impl StandaloneLauncherApp {
                 }
             });
 
-            let msg = match install_or_update_game(
+            let msg = match install_or_update_game_with_profile(
                 &launcher_dir,
                 &game_cfg,
                 &helper,
                 force_verify_repair,
+                profile,
                 sink,
             ) {
                 Ok(report) => {
@@ -947,58 +814,6 @@ impl StandaloneLauncherApp {
                 },
             };
 
-            queue
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push_back(msg);
-            if let Some(ref tx) = sender {
-                let _ = tx.send_custom(EVT_DRAIN, String::new());
-            }
-        });
-    }
-
-    fn spawn_launcher_self_update(&self, state: &mut LauncherAppState, ctx: &mut AppContext) {
-        if state.launcher_updating {
-            return;
-        }
-        state.launcher_updating = true;
-        state.launcher_progress = 0.0;
-        state.launcher_error = None;
-        state.launcher_status = LauncherStatusKind::Downloading;
-        state.launcher_detail = DetailKind::RestartingNotice;
-
-        let launcher_dir = self.options.launcher_dir.clone();
-        let config = self.options.config.clone();
-        let current_exe = self.options.current_exe.clone();
-        let queue = Arc::clone(&self.queue);
-        let sender = ctx.event_sender();
-
-        std::thread::spawn(move || {
-            let q_prog = Arc::clone(&queue);
-            let s_prog = sender.clone();
-            let sink = Arc::new(move |snap: unbound_updater::UpdateProgressSnapshot| {
-                q_prog
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push_back(WorkerMessage::LauncherProgress {
-                        ratio: snap.progress.unwrap_or(0.0),
-                        downloaded_bytes: snap.downloaded_bytes,
-                        total_bytes: snap.total_bytes,
-                    });
-                if let Some(ref tx) = s_prog {
-                    let _ = tx.send_custom(EVT_DRAIN, String::new());
-                }
-            });
-
-            let msg = match download_and_handoff_launcher_update(
-                &launcher_dir,
-                &config,
-                &current_exe,
-                sink,
-            ) {
-                Ok(()) => WorkerMessage::LauncherHandoffReady,
-                Err(err) => WorkerMessage::LauncherUpdateFailed(err.to_string()),
-            };
             queue
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1090,8 +905,9 @@ impl StandaloneLauncherApp {
                     GameInstallState::NotInstalled => GameStatusKind::ReadyToInstall,
                 };
             }
+            let zh = self.is_zh();
             if let Some(ref mut tray) = self.tray {
-                tray.flush_deferred_notifications();
+                tray.flush_deferred_notifications(zh);
             }
             return true;
         }
@@ -1104,8 +920,10 @@ impl StandaloneLauncherApp {
             let primary_name = state
                 .games
                 .first()
-                .map_or("Game", |g| g.config.name.as_str());
-            let has_update = state.any_update_available();
+                .map_or(if zh { "游戏" } else { "Game" }, |g| {
+                    g.config.display_name(zh)
+                });
+            let has_update = state.any_update_available(self.settings.has_launcher_update());
             let tooltip = if has_update {
                 if zh {
                     "Unbound Engine Hub - 有可用更新"
@@ -1116,7 +934,7 @@ impl StandaloneLauncherApp {
                 "Unbound Engine Hub"
             };
             tray.set_attention(has_update, tooltip);
-            tray.refresh_menu(state.window_hidden, primary_name, has_update);
+            tray.refresh_menu(state.window_hidden, primary_name, has_update, zh);
         }
     }
 
@@ -1135,7 +953,7 @@ impl StandaloneLauncherApp {
 
     fn exit_launcher(&mut self, ctx: &mut AppContext) {
         self.shutdown_flag.store(true, Ordering::Relaxed);
-        self.settings.flush();
+        self.settings.on_exit();
         ctx.push_window_command(WindowCommand::ExitApp);
     }
 
@@ -1224,7 +1042,7 @@ impl StandaloneLauncherApp {
                     if let Some(game) = state.games.iter_mut().find(|g| g.config.id == game_id) {
                         game.checking = false;
                         game.install_state = install_state;
-                        match &outcome {
+                        match outcome.as_ref() {
                             FastCheckOutcome::Skipped => {
                                 game.status = match &game.install_state {
                                     GameInstallState::Installed { version } => {
@@ -1285,34 +1103,23 @@ impl StandaloneLauncherApp {
                                 if installed {
                                     notify_info = Some((
                                         game.config.id.clone(),
-                                        game.config.name.clone(),
+                                        game.config
+                                            .display_name(self.settings.locale.is_zh())
+                                            .to_owned(),
                                         summary.target_version.clone(),
                                         summary.delta.download_bytes,
                                     ));
                                 }
                             }
                         }
-                        game.check_outcome = Some(outcome);
+                        game.check_outcome = Some(*outcome);
                     }
+                    let zh = self.is_zh();
                     if let (Some((id, name, ver, bytes)), Some(tray)) =
                         (notify_info, self.tray.as_mut())
                     {
-                        tray.notify_game_update(&id, &name, &ver, bytes, game_running);
+                        tray.notify_game_update(&id, &name, &ver, bytes, game_running, zh);
                     }
-                    self.refresh_tray_ui(state);
-                }
-                WorkerMessage::LauncherChecked { summary, error } => {
-                    state.launcher_checking = false;
-                    state.launcher_error = error;
-                    if let Some(ref s) = summary {
-                        state.launcher_status = LauncherStatusKind::UpdateAvailable {
-                            target_version: s.target_version.clone(),
-                            download_bytes: s.delta.download_bytes,
-                        };
-                    } else if state.launcher_error.is_none() {
-                        state.launcher_status = LauncherStatusKind::UpToDate;
-                    }
-                    state.launcher_update = summary;
                     self.refresh_tray_ui(state);
                 }
                 WorkerMessage::GameProgress {
@@ -1376,28 +1183,6 @@ impl StandaloneLauncherApp {
                         state: TaskbarProgressState::Error,
                     });
                 }
-                WorkerMessage::LauncherProgress {
-                    ratio,
-                    downloaded_bytes,
-                    total_bytes,
-                } => {
-                    state.launcher_progress = ratio.clamp(0.0, 1.0);
-                    state.launcher_detail = DetailKind::DownloadBytes {
-                        downloaded: downloaded_bytes,
-                        total: total_bytes,
-                    };
-                }
-                WorkerMessage::LauncherHandoffReady => {
-                    state.launcher_updating = false;
-                    state.launcher_progress = 1.0;
-                    state.launcher_status = LauncherStatusKind::HandedOff;
-                    self.exit_launcher(ctx);
-                }
-                WorkerMessage::LauncherUpdateFailed(err) => {
-                    state.launcher_updating = false;
-                    state.launcher_error = Some(err);
-                    state.launcher_status = LauncherStatusKind::Failed;
-                }
             }
         }
         true
@@ -1406,6 +1191,20 @@ impl StandaloneLauncherApp {
 
 fn draw_text(ui: &mut ViewBuilder<'_>, key: u64, text: &str, size: f32, weight: u16, color: Token) {
     let mut desc = RichTextLineDesc::new(Rect::ZERO, text, Vec::new()).with_default_color(color);
+    desc.base_style.font_size = size;
+    desc.base_style.weight = weight;
+    ui.rich_text_line(key, desc);
+}
+
+fn draw_text_wrapped(
+    ui: &mut ViewBuilder<'_>,
+    key: u64,
+    text: &str,
+    size: f32,
+    weight: u16,
+    color: Token,
+) {
+    let mut desc = RichTextLineDesc::wrapped(text, Vec::new()).with_default_color(color);
     desc.base_style.font_size = size;
     desc.base_style.weight = weight;
     ui.rich_text_line(key, desc);
@@ -1420,33 +1219,8 @@ fn fluent_card(gap: f32, padding: f32) -> RawNodeDesc {
         .fill_token(u32::from(Token::CARD_BG.raw()))
         .border(u32::from(Token::CARD_BORDER.raw()), 1.0);
     card.width = Dim::percent(100.0);
+    card.min_width = Dim::px(0.0);
     card
-}
-
-fn render_scrollable_page(view: &mut ViewBuilder<'_>, build: impl FnOnce(&mut ViewBuilder<'_>)) {
-    let mut scroll_desc = RawNodeDesc::container()
-        .column()
-        .width(Dim::percent(100.0))
-        .height(Dim::percent(100.0));
-    scroll_desc.flex_grow = 1.0;
-    scroll_desc.min_width = Dim::px(0.0);
-    scroll_desc.min_height = Dim::px(0.0);
-
-    view.scroll_view(
-        keys::CONTENT_SCROLL,
-        ScrollViewConfig::vertical().layout(scroll_desc),
-        |sv| {
-            let mut inner = RawNodeDesc::container()
-                .column()
-                .gap(20.0)
-                .padding(Edges::ltrb(36.0, 24.0, 36.0, 36.0))
-                .width(Dim::percent(100.0));
-            inner.max_width = Dim::px(CONTENT_MAX_WIDTH);
-            inner.min_width = Dim::px(0.0);
-            inner.flex_shrink = 0.0;
-            sv.container(keys::CONTENT_HOST, inner, build);
-        },
-    );
 }
 
 fn render_meta_row(
@@ -1474,7 +1248,7 @@ fn render_meta_row(
         val_layout.flex_grow = 1.0;
         val_layout.min_width = Dim::px(0.0);
         rv.container(value_key.wrapping_add(0x10_0000), val_layout, |vc| {
-            draw_text(vc, value_key, value, 13.0, 400, Token::TEXT_PRIMARY);
+            draw_text_wrapped(vc, value_key, value, 13.0, 400, Token::TEXT_PRIMARY);
         });
     });
 }
@@ -1544,11 +1318,11 @@ fn render_game_detail_page(
         }
     };
 
-    render_scrollable_page(view, |v| {
+    view.navigation_content_page_default(keys::CONTENT_SCROLL, |v| {
         v.page_header(
             keys::PAGE_HEADER,
-            &game.config.name,
-            &game.config.description,
+            game.config.display_name(zh),
+            game.config.display_description(zh),
             &[],
             |actions| {
                 actions.badge(
@@ -1580,12 +1354,10 @@ fn render_game_detail_page(
                 "Play"
             };
 
-            let mut primary_btn = ButtonDesc::new(Rect::ZERO, primary_label)
+            let primary_btn = ButtonDesc::new(Rect::ZERO, primary_label)
                 .with_variant(ButtonVariant::Primary)
-                .with_size(ButtonSize::Lg);
-            if is_running || game.busy {
-                primary_btn.loading = true;
-            }
+                .with_size(ButtonSize::Lg)
+                .with_loading(is_running || game.busy);
             let mut primary_layout = RawNodeDesc::container();
             primary_layout.min_width = Dim::px(PRIMARY_CTA_MIN_WIDTH);
             primary_layout.flex_shrink = 0.0;
@@ -1613,12 +1385,10 @@ fn render_game_detail_page(
                 } else {
                     "Check for updates"
                 };
-                let mut sec_btn = ButtonDesc::new(Rect::ZERO, sec_label)
+                let sec_btn = ButtonDesc::new(Rect::ZERO, sec_label)
                     .with_variant(ButtonVariant::Secondary)
-                    .with_size(ButtonSize::Lg);
-                if game.checking {
-                    sec_btn.loading = true;
-                }
+                    .with_size(ButtonSize::Lg)
+                    .with_loading(game.checking);
                 av.button(keys::BTN_SECONDARY, sec_btn);
             }
         });
@@ -1678,7 +1448,7 @@ fn render_game_detail_page(
                 |sec| {
                     sec.item(keys::PROGRESS_PANEL, |iv| {
                         iv.container(keys::META_CARD, fluent_card(12.0, 20.0), |pv| {
-                            draw_text(
+                            draw_text_wrapped(
                                 pv,
                                 keys::PROGRESS_STATUS,
                                 &status_text,
@@ -1687,7 +1457,7 @@ fn render_game_detail_page(
                                 Token::TEXT_PRIMARY,
                             );
                             if let Some(ref detail) = detail_text {
-                                draw_text(
+                                draw_text_wrapped(
                                     pv,
                                     keys::PROGRESS_DETAIL,
                                     detail,
@@ -1737,7 +1507,7 @@ fn render_game_detail_page(
                             sec.item(keys::NOTES_CARD, |iv| {
                                 iv.container(keys::NOTES_CARD + 1, fluent_card(6.0, 20.0), |nv| {
                                     for (idx, line) in trimmed.lines().take(24).enumerate() {
-                                        draw_text(
+                                        draw_text_wrapped(
                                             nv,
                                             keys::NOTES_LINE_BASE + idx as u64,
                                             line,
@@ -1763,216 +1533,10 @@ fn render_game_detail_page(
     });
 }
 
-fn render_launcher_updates_page(
-    view: &mut ViewBuilder<'_>,
-    state: &LauncherAppState,
-    poll_interval_minutes: u64,
-    zh: bool,
-) {
-    let poll_label = if poll_interval_minutes == 0 {
-        if zh {
-            "后台轮询已关闭".to_owned()
-        } else {
-            "Background polling disabled".to_owned()
-        }
-    } else if zh {
-        format!("每 {poll_interval_minutes} 分钟后台检查更新（托盘驻留生效）")
-    } else {
-        format!("Checks every {poll_interval_minutes} min in background (tray active)")
-    };
-
-    let subtitle = format!("Unbound Engine Hub v{LAUNCHER_VERSION} · {poll_label}");
-    let version_label = if zh {
-        format!("当前版本：Unbound Engine Hub v{LAUNCHER_VERSION}")
-    } else {
-        format!("Current version: Unbound Engine Hub v{LAUNCHER_VERSION}")
-    };
-
-    let status_text = state.format_launcher_status(zh);
-    let detail_text = format_detail(&state.launcher_detail, zh);
-
-    render_scrollable_page(view, |v| {
-        v.page_header(
-            keys::PAGE_HEADER,
-            if zh { "更新中心" } else { "Updates" },
-            subtitle,
-            &[],
-            |_| {},
-        );
-
-        v.row_center(keys::ACTION_ROW, 10.0, |av| {
-            if state.launcher_update.is_some() && !state.launcher_updating {
-                let mut update_layout = RawNodeDesc::container();
-                update_layout.min_width = Dim::px(PRIMARY_CTA_MIN_WIDTH);
-                update_layout.flex_shrink = 0.0;
-                av.add_with_layout(
-                    keys::BTN_UPDATE_LAUNCHER,
-                    update_layout,
-                    ButtonDesc::new(
-                        Rect::ZERO,
-                        if zh {
-                            "立即更新启动器"
-                        } else {
-                            "Update Hub now"
-                        },
-                    )
-                    .with_variant(ButtonVariant::Primary)
-                    .with_size(ButtonSize::Md),
-                );
-            }
-
-            let mut check_btn = ButtonDesc::new(
-                Rect::ZERO,
-                if zh {
-                    "检查全部更新"
-                } else {
-                    "Check all updates"
-                },
-            )
-            .with_variant(ButtonVariant::Secondary)
-            .with_size(ButtonSize::Md);
-            if state.launcher_checking || state.launcher_updating {
-                check_btn.loading = true;
-            }
-            let mut check_layout = RawNodeDesc::container();
-            check_layout.min_width = Dim::px(PRIMARY_CTA_MIN_WIDTH);
-            check_layout.flex_shrink = 0.0;
-            av.add_with_layout(keys::BTN_CHECK_ALL, check_layout, check_btn);
-        });
-
-        v.section_stack(keys::SECTION_STACK, SectionDensity::Spacious, |stack| {
-            stack.section(
-                keys::SEC_HUB_STATUS,
-                if zh { "启动器状态" } else { "Hub status" },
-                |sec| {
-                    sec.item(keys::PROGRESS_PANEL, |iv| {
-                        iv.container(keys::META_CARD, fluent_card(10.0, 20.0), |pv| {
-                            draw_text(
-                                pv,
-                                keys::LAUNCHER_VERSION_TEXT,
-                                &version_label,
-                                14.0,
-                                600,
-                                Token::TEXT_PRIMARY,
-                            );
-                            draw_text(
-                                pv,
-                                keys::LAUNCHER_STATUS_TEXT,
-                                &status_text,
-                                13.0,
-                                400,
-                                Token::TEXT_SECONDARY,
-                            );
-                            if let Some(ref detail) = detail_text {
-                                draw_text(
-                                    pv,
-                                    keys::PROGRESS_DETAIL,
-                                    detail,
-                                    12.0,
-                                    400,
-                                    Token::TEXT_SECONDARY,
-                                );
-                            }
-                            if state.launcher_updating {
-                                pv.progress(
-                                    keys::PROGRESS_BAR,
-                                    ProgressDesc::new(Rect::ZERO).value(state.launcher_progress),
-                                );
-                            }
-                            draw_text(
-                                pv,
-                                keys::LAUNCHER_POLL_TEXT,
-                                &poll_label,
-                                12.0,
-                                400,
-                                Token::TEXT_SECONDARY,
-                            );
-                        });
-                    });
-                },
-            );
-
-            if !state.games.is_empty() {
-                stack.section(
-                    keys::SEC_MANAGED_APPS,
-                    if zh {
-                        "已托管应用与示例"
-                    } else {
-                        "Managed apps & demos"
-                    },
-                    |sec| {
-                        sec.item(keys::MANAGED_APPS_CARD, |iv| {
-                            iv.container(
-                                keys::MANAGED_APPS_CARD + 1,
-                                fluent_card(12.0, 20.0),
-                                |cv| {
-                                    for (idx, game) in state.games.iter().enumerate() {
-                                        let idx_u64 = idx as u64;
-                                        let summary = match &game.install_state {
-                                            GameInstallState::Installed { version } => {
-                                                if game.has_game_update() {
-                                                    if zh {
-                                                        format!("v{version} · 有可用更新")
-                                                    } else {
-                                                        format!("v{version} · Update available")
-                                                    }
-                                                } else if zh {
-                                                    format!("v{version} · 已安装")
-                                                } else {
-                                                    format!("v{version} · Installed")
-                                                }
-                                            }
-                                            GameInstallState::NotInstalled => {
-                                                if zh {
-                                                    "未安装".to_owned()
-                                                } else {
-                                                    "Not installed".to_owned()
-                                                }
-                                            }
-                                        };
-                                        cv.row_between(
-                                            keys::MANAGED_APP_ROW_BASE + idx_u64,
-                                            |rv| {
-                                                draw_text(
-                                                    rv,
-                                                    keys::MANAGED_APP_NAME_BASE + idx_u64,
-                                                    &game.config.name,
-                                                    14.0,
-                                                    600,
-                                                    Token::TEXT_PRIMARY,
-                                                );
-                                                draw_text(
-                                                    rv,
-                                                    keys::MANAGED_APP_STATUS_BASE + idx_u64,
-                                                    &summary,
-                                                    12.0,
-                                                    400,
-                                                    Token::TEXT_SECONDARY,
-                                                );
-                                            },
-                                        );
-                                    }
-                                },
-                            );
-                        });
-                    },
-                );
-            }
-        });
-
-        if let Some(ref err) = state.launcher_error {
-            v.alert(
-                keys::ALERT_BOX,
-                AlertDesc::new(Rect::ZERO, Severity::Warning, err),
-            );
-        }
-    });
-}
-
 fn render_empty_library_page(view: &mut ViewBuilder<'_>, zh: bool) {
-    render_scrollable_page(view, |v| {
+    view.navigation_content_page_default(keys::CONTENT_SCROLL, |v| {
         v.container(keys::EMPTY_STATE_CARD, fluent_card(8.0, 24.0), |cv| {
-            draw_text(
+            draw_text_wrapped(
                 cv,
                 keys::EMPTY_STATE_TEXT,
                 if zh {
@@ -2005,9 +1569,12 @@ impl Application for StandaloneLauncherApp {
             .into_iter()
             .map(|g| GameRuntimeState::new(&self.options.launcher_dir, g))
             .collect();
+        let zh = self.is_zh();
         let primary_name = games
             .first()
-            .map_or("Unbound Game", |g| g.config.name.as_str())
+            .map_or(if zh { "Unbound 游戏" } else { "Unbound Game" }, |g| {
+                g.config.display_name(zh)
+            })
             .to_owned();
 
         // 挂载托管系统托盘并绑定事件唤醒器。
@@ -2017,7 +1584,7 @@ impl Application for StandaloneLauncherApp {
                 let _ = tx.send_custom(EVT_TRAY, String::new());
             }) as Arc<dyn Fn() + Send + Sync>
         });
-        let tray = LauncherTray::mount_default(theme, &primary_name, tray_waker);
+        let tray = LauncherTray::mount_default(theme, &primary_name, zh, tray_waker);
         if tray.is_mounted() {
             self.tray = Some(tray);
         }
@@ -2044,13 +1611,6 @@ impl Application for StandaloneLauncherApp {
             window_width: WINDOW_WIDTH as f32,
             window_height: WINDOW_HEIGHT as f32,
             window_hidden: self.options.start_minimized,
-            launcher_checking: false,
-            launcher_updating: false,
-            launcher_progress: 0.0,
-            launcher_status: LauncherStatusKind::Ready,
-            launcher_detail: DetailKind::None,
-            launcher_error: None,
-            launcher_update: None,
             last_poll_at: Instant::now(),
             running_game_index: None,
             catalog_refreshing: false,
@@ -2061,7 +1621,8 @@ impl Application for StandaloneLauncherApp {
         }
 
         if !self.options.offline {
-            self.spawn_check_all(&mut state, false, ctx);
+            self.settings.hydrate_updater();
+            self.spawn_check_all(&mut state, true, ctx);
         }
         self.refresh_tray_ui(&state);
         state
@@ -2113,6 +1674,7 @@ impl Application for StandaloneLauncherApp {
                 if let Some(ref tray) = self.tray {
                     tray.report_heartbeat();
                 }
+                self.settings.sync_updater_state();
                 dirty |= self.handle_tray_events(state, ctx);
                 dirty |= self.poll_running_child(state);
                 if let Some(interval) = self.poll_interval
@@ -2123,14 +1685,19 @@ impl Application for StandaloneLauncherApp {
                 }
             }
             AppEvent::Click { node, .. } => {
-                if state.selected_nav_id == NAVIGATION_VIEW_SETTINGS_ID
-                    && self.settings.handle_click(node, ctx)
-                {
-                    if let Some(ref tray) = self.tray {
-                        tray.sync_theme(self.settings.effective_theme());
+                if state.selected_nav_id == NAVIGATION_VIEW_SETTINGS_ID {
+                    let outcome = self.settings.handle_click(node, ctx);
+                    if outcome.exit_after_handoff {
+                        self.exit_launcher(ctx);
+                        return EventOutcome::new(DirtyFlags::PAINT);
                     }
-                    self.refresh_tray_ui(state);
-                    dirty = true;
+                    if outcome.changed {
+                        if let Some(ref tray) = self.tray {
+                            tray.sync_theme(self.settings.effective_theme());
+                        }
+                        self.refresh_tray_ui(state);
+                        dirty = true;
+                    }
                 } else {
                     match node {
                         keys::BTN_PRIMARY => {
@@ -2146,8 +1713,11 @@ impl Application for StandaloneLauncherApp {
                                         (false, false, false)
                                     };
                                 if requires_launcher {
-                                    state.selected_nav_id = NAV_UPDATES_ID;
-                                    self.spawn_launcher_self_update(state, ctx);
+                                    state.selected_nav_id = NAVIGATION_VIEW_SETTINGS_ID;
+                                    self.settings.open_updates_module();
+                                    if !self.options.offline {
+                                        self.settings.trigger_launcher_update_check();
+                                    }
                                 } else if !installed || has_update {
                                     self.spawn_install_or_update_game(state, idx, false, ctx);
                                 } else {
@@ -2192,21 +1762,13 @@ impl Application for StandaloneLauncherApp {
                                 dirty = true;
                             }
                         }
-                        keys::BTN_CHECK_ALL => {
-                            self.spawn_check_all(state, false, ctx);
-                            dirty = true;
-                        }
-                        keys::BTN_UPDATE_LAUNCHER => {
-                            self.spawn_launcher_self_update(state, ctx);
-                            dirty = true;
-                        }
                         _ => {}
                     }
                 }
             }
             AppEvent::Drag { node, .. } | AppEvent::DragStart { node, .. } => {
                 if state.selected_nav_id == NAVIGATION_VIEW_SETTINGS_ID
-                    && self.settings.handle_drag(node, ctx)
+                    && self.settings.handle_drag(node, ctx).changed
                 {
                     if let Some(ref tray) = self.tray {
                         tray.sync_theme(self.settings.effective_theme());
@@ -2276,13 +1838,6 @@ impl Application for StandaloneLauncherApp {
                 body.container(keys::CONTENT_PANE, pane_desc, |pane| {
                     if state.selected_nav_id == NAVIGATION_VIEW_SETTINGS_ID {
                         self.settings.render_into(pane);
-                    } else if state.selected_nav_id == NAV_UPDATES_ID {
-                        render_launcher_updates_page(
-                            pane,
-                            state,
-                            self.options.config.ui.poll_interval_minutes,
-                            zh,
-                        );
                     } else if let Some(idx) = state.selected_game_index()
                         && let Some(game) = state.games.get(idx)
                     {
@@ -2478,7 +2033,7 @@ mod tests {
     }
 
     #[test]
-    fn game_detail_and_updates_buttons_are_clickable() {
+    fn game_detail_buttons_and_builtin_settings_updates_work() {
         let (_dir, mut rt) = build_test_runtime();
 
         let nav_rect = rt
@@ -2500,23 +2055,19 @@ mod tests {
             "BTN_SECONDARY {secondary_rect:?} must sit to the right of BTN_PRIMARY {primary_rect:?}"
         );
 
-        // 切换到「更新」页（设置页脚项正上方一格）并验证「全部检查更新」按钮可点击。
-        let updates_footer_pos = Vec2::new(nav_rect.origin.x + 80.0, nav_rect.max().y - 68.0);
-        click_point(&mut rt, updates_footer_pos);
+        // 点击侧边栏内置「设置」入口，验证设置页内置「更新」已同步真实 Hub 版本号。
+        let settings_footer_pos = Vec2::new(nav_rect.origin.x + 80.0, nav_rect.max().y - 24.0);
+        click_point(&mut rt, settings_footer_pos);
+        assert_eq!(rt.state().selected_nav_id, NAVIGATION_VIEW_SETTINGS_ID);
         assert_eq!(
-            rt.state().selected_nav_id,
-            NAV_UPDATES_ID,
-            "clicking Updates footer item must switch to NAV_UPDATES_ID"
+            rt.app()
+                .settings
+                .controller
+                .view_state()
+                .updates_runtime
+                .current_version,
+            LAUNCHER_VERSION
         );
-
-        let check_all_rect = rt
-            .widget_rect(keys::BTN_CHECK_ALL)
-            .expect("BTN_CHECK_ALL must render on Updates page");
-        assert!(
-            check_all_rect.origin.x >= nav_rect.max().x,
-            "BTN_CHECK_ALL {check_all_rect:?} must sit inside content pane"
-        );
-        click_point(&mut rt, check_all_rect.center());
     }
 
     #[test]
@@ -2527,6 +2078,24 @@ mod tests {
         assert_eq!(rt.state().selected_nav_id, NAV_GAME_BASE);
         assert_eq!(rt.state().selected_game_index(), Some(0));
 
+        // 验证中英文名称与简介回退逻辑正常生效。
+        assert_eq!(
+            rt.state().games[0].config.display_name(false),
+            "Vampire Survivor Demo"
+        );
+        assert_eq!(
+            rt.state().games[0].config.display_name(true),
+            "吸血鬼幸存者演示"
+        );
+        assert_eq!(
+            rt.state().games[1].config.display_name(false),
+            "3D Diorama Puzzle Demo"
+        );
+        assert_eq!(
+            rt.state().games[1].config.display_name(true),
+            "3D 立体箱庭解谜演示"
+        );
+
         // 校验 2 个内置 Demo 各自拥有独立隔离安装目录，互不重叠。
         let unique_dirs: std::collections::HashSet<PathBuf> = rt
             .state()
@@ -2536,23 +2105,9 @@ mod tests {
             .collect();
         assert_eq!(unique_dirs.len(), 2);
 
-        // 切换到「更新」页验证 2 个托管 Demo 条目全部渲染且独立存在。
         let nav_rect = rt
             .widget_rect(keys::NAV_VIEW)
             .expect("NAV_VIEW must be laid out");
-        let updates_footer_pos = Vec2::new(nav_rect.origin.x + 80.0, nav_rect.max().y - 68.0);
-        click_point(&mut rt, updates_footer_pos);
-        assert_eq!(rt.state().selected_nav_id, NAV_UPDATES_ID);
-
-        for idx in 0..2u64 {
-            let row_rect = rt
-                .widget_rect(keys::MANAGED_APP_ROW_BASE + idx)
-                .expect("managed app row must render for each demo");
-            assert!(
-                row_rect.origin.x >= nav_rect.max().x,
-                "managed app row {idx} must sit inside content pane"
-            );
-        }
 
         // 依次点击左侧导航栏中的 2 个 Demo 条目（顶部为 Header，下方依次为第 0/1 项）并验证切换生效。
         let nav_item_positions = [
@@ -2574,7 +2129,7 @@ mod tests {
     }
 
     #[test]
-    fn dynamic_remote_catalog_update_renders_new_demo_in_sidebar_and_updates_page() {
+    fn dynamic_remote_catalog_update_renders_new_demo_in_sidebar_with_i18n() {
         let (_dir, mut rt) = build_test_runtime();
 
         // Start with 2 bundled demos and select the 2nd demo (diorama-demo).
@@ -2596,7 +2151,9 @@ mod tests {
             .push(crate::catalog::CatalogGameEntry {
                 id: "dev.unbound.racing-demo".to_owned(),
                 name: "Arcade Racing Demo".to_owned(),
+                name_zh: Some("街机竞速演示".to_owned()),
                 description: "Dynamically discovered 3rd demo without recompilation.".to_owned(),
+                description_zh: Some("无需重新编译动态发现的 3D 竞速演示。".to_owned()),
                 executable: "racing-demo.exe".to_owned(),
                 working_dir: None,
                 github_repo: "unbound-ui/unbound-engine-demo-racing".to_owned(),
@@ -2628,6 +2185,14 @@ mod tests {
         // 3rd demo is dynamically merged with its own isolated install dir, while selection stays stable.
         assert_eq!(rt.state().games.len(), 3);
         assert_eq!(rt.state().games[2].config.id, "dev.unbound.racing-demo");
+        assert_eq!(
+            rt.state().games[2].config.display_name(true),
+            "街机竞速演示"
+        );
+        assert_eq!(
+            rt.state().games[2].config.display_name(false),
+            "Arcade Racing Demo"
+        );
         assert!(
             rt.state().games[2]
                 .config
@@ -2642,17 +2207,6 @@ mod tests {
             rt.state().games[selected_idx_after].config.id,
             selected_id_before
         );
-
-        // Updates page must dynamically render all 3 managed demos.
-        let updates_footer_pos = Vec2::new(nav_rect.origin.x + 80.0, nav_rect.max().y - 68.0);
-        click_point(&mut rt, updates_footer_pos);
-        assert_eq!(rt.state().selected_nav_id, NAV_UPDATES_ID);
-        for idx in 0..3u64 {
-            assert!(
-                rt.widget_rect(keys::MANAGED_APP_ROW_BASE + idx).is_some(),
-                "managed app row {idx} must render after remote catalog refresh"
-            );
-        }
 
         // Clicking the 3rd demo in the sidebar switches to it and renders its detail page.
         click_point(

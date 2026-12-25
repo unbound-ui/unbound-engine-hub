@@ -1,4 +1,5 @@
 //! `launcher.toml` 声明式配置模型与加载校验（兼容单游戏 `[app]` 与多游戏 `[[games]]` 两种模式）。
+// lang-allow: 内置演示游戏缺省中文本地化名称与描述回退表
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -105,9 +106,15 @@ pub struct GameEntryConfig {
     pub id: String,
     /// 面向用户的展示名称（如 `Unbound Survivor`）。
     pub name: String,
+    /// 可选中文展示名称（用于跟随语言切换）。
+    #[serde(default)]
+    pub name_zh: Option<String>,
     /// 游戏简介文案（可选）。
     #[serde(default)]
     pub description: String,
+    /// 可选中文简介文案（用于跟随语言切换）。
+    #[serde(default)]
+    pub description_zh: Option<String>,
     /// 相对于游戏安装目录的目标可执行文件路径（如 `survivor-demo.exe`）。
     pub executable: String,
     /// 相对于游戏安装目录的工作目录（缺省为目标可执行文件所在父目录）。
@@ -314,8 +321,12 @@ pub struct ResolvedGameConfig {
     pub id: String,
     /// 面向用户的展示名称。
     pub name: String,
+    /// 可选中文展示名称。
+    pub name_zh: Option<String>,
     /// 简介文案。
     pub description: String,
+    /// 可选中文简介文案。
+    pub description_zh: Option<String>,
     /// 游戏文件根目录（绝对路径，独立隔离于启动器本体目录）。
     pub game_dir: PathBuf,
     /// 目标可执行文件绝对路径。
@@ -333,6 +344,40 @@ pub struct ResolvedGameConfig {
 }
 
 impl ResolvedGameConfig {
+    /// 返回适配当前界面语言的展示名称（优先配置内 `name_zh`，缺省时按内置 Demo ID 回退）。
+    #[must_use]
+    pub fn display_name(&self, zh: bool) -> &str {
+        if zh {
+            if let Some(ref localized) = self.name_zh {
+                let trimmed = localized.trim();
+                if !trimmed.is_empty() {
+                    return trimmed;
+                }
+            }
+            if let Some((fallback_name, _)) = builtin_zh_copy_for_id(&self.id) {
+                return fallback_name;
+            }
+        }
+        &self.name
+    }
+
+    /// 返回适配当前界面语言的简介文案（优先配置内 `description_zh`，缺省时按内置 Demo ID 回退）。
+    #[must_use]
+    pub fn display_description(&self, zh: bool) -> &str {
+        if zh {
+            if let Some(ref localized) = self.description_zh {
+                let trimmed = localized.trim();
+                if !trimmed.is_empty() {
+                    return trimmed;
+                }
+            }
+            if let Some((_, fallback_desc)) = builtin_zh_copy_for_id(&self.id) {
+                return fallback_desc;
+            }
+        }
+        &self.description
+    }
+
     /// 判断该游戏是否配置了可用的远端更新源。
     #[must_use]
     pub fn has_update_source(&self) -> bool {
@@ -347,6 +392,25 @@ impl ResolvedGameConfig {
                     .manifest_url_override
                     .as_deref()
                     .is_some_and(|s| !s.trim().is_empty()))
+    }
+}
+
+/// 内置已知演示游戏的中文名称与描述回退表（兼容旧版远端目录或本地缓存缺失中文字段的场景）。
+fn builtin_zh_copy_for_id(id: &str) -> Option<(&'static str, &'static str)> {
+    match id.trim() {
+        DEFAULT_GAME_ID => Some((
+            "吸血鬼幸存者演示",
+            "基于 Unbound Engine 打造的快节奏幸存者动作演示，支持在线自动下载与更新。",
+        )),
+        DEFAULT_DIORAMA_GAME_ID => Some((
+            "3D 立体箱庭解谜演示",
+            "基于 Unbound Engine 打造的 3D 立体箱庭解谜与平台跳跃演示，支持在线自动下载与更新。",
+        )),
+        "dev.unbound.swarm-arena" => Some((
+            "千人群战竞技场演示",
+            "基于 Unbound Engine 打造的 1024 单位流场群战动作演示，支持在线自动下载与更新。",
+        )),
+        _ => None,
     }
 }
 
@@ -678,7 +742,19 @@ impl LauncherConfig {
         ResolvedGameConfig {
             id: entry.id.clone(),
             name: entry.name.clone(),
+            name_zh: entry
+                .name_zh
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
             description: entry.description.clone(),
+            description_zh: entry
+                .description_zh
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
             game_dir,
             executable,
             working_dir,
@@ -703,7 +779,9 @@ impl LauncherConfig {
         vec![ResolvedGameConfig {
             id: self.app.id.clone(),
             name: self.app.name.clone(),
+            name_zh: None,
             description: String::new(),
+            description_zh: None,
             game_dir: self.resolve_game_dir(launcher_dir),
             executable: self.resolve_executable(launcher_dir),
             working_dir: self.resolve_working_dir(launcher_dir),

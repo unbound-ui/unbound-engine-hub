@@ -1,4 +1,5 @@
 //! 独立启动器托管系统托盘集成：多 DPI 图标生成、动态右键菜单与按版本去重的更新气泡通知。
+// lang-allow: 系统托盘右键菜单与气泡通知支持中英双语本地化
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -39,6 +40,7 @@ impl LauncherTray {
     pub fn mount_default(
         theme: ThemeKind,
         primary_game_name: &str,
+        zh: bool,
         waker: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Self {
         let mut host = ManagedTrayHost::new();
@@ -47,7 +49,7 @@ impl LauncherTray {
         }
 
         let icon = TrayIconSource::rgba(build_launcher_tray_icon_frames(TrayStatus::Active));
-        let menu = build_launcher_tray_menu(false, primary_game_name, false);
+        let menu = build_launcher_tray_menu(false, primary_game_name, false, zh);
         let config = TrayConfig::new("Unbound Engine Hub")
             .with_icon(icon)
             .with_menu(menu)
@@ -98,9 +100,15 @@ impl LauncherTray {
     }
 
     /// 刷新托盘右键菜单。
-    pub fn refresh_menu(&self, window_hidden: bool, primary_game_name: &str, has_update: bool) {
+    pub fn refresh_menu(
+        &self,
+        window_hidden: bool,
+        primary_game_name: &str,
+        has_update: bool,
+        zh: bool,
+    ) {
         if let Some(id) = self.tray_id {
-            let menu = build_launcher_tray_menu(window_hidden, primary_game_name, has_update);
+            let menu = build_launcher_tray_menu(window_hidden, primary_game_name, has_update, zh);
             let _ = self.host.set_menu(id, menu);
         }
     }
@@ -119,6 +127,7 @@ impl LauncherTray {
         version: &str,
         download_bytes: u64,
         game_is_running: bool,
+        zh: bool,
     ) {
         if self
             .notified_versions
@@ -143,11 +152,22 @@ impl LauncherTray {
         self.notified_versions
             .insert(game_id.to_owned(), version.to_owned());
         if let Some(id) = self.tray_id {
-            let title = format!("{game_name} v{version} available");
-            let body = format!(
-                "Download size: {}. Open Unbound Engine Hub to update.",
-                format_bytes(download_bytes)
-            );
+            let title = if zh {
+                format!("{game_name} v{version} 可用")
+            } else {
+                format!("{game_name} v{version} available")
+            };
+            let body = if zh {
+                format!(
+                    "下载大小：{}。打开 Unbound Engine Hub 即可更新。",
+                    format_bytes(download_bytes)
+                )
+            } else {
+                format!(
+                    "Download size: {}. Open Unbound Engine Hub to update.",
+                    format_bytes(download_bytes)
+                )
+            };
             let _ = self
                 .host
                 .show_notification(id, &title, &body, TrayNotificationSeverity::Info);
@@ -155,10 +175,10 @@ impl LauncherTray {
     }
 
     /// 游戏退出后补发暂存的更新通知。
-    pub fn flush_deferred_notifications(&mut self) {
+    pub fn flush_deferred_notifications(&mut self, zh: bool) {
         let pending = std::mem::take(&mut self.deferred_notifications);
         for (game_id, game_name, version, bytes) in pending {
-            self.notify_game_update(&game_id, &game_name, &version, bytes, false);
+            self.notify_game_update(&game_id, &game_name, &version, bytes, false, zh);
         }
     }
 }
@@ -169,14 +189,27 @@ pub fn build_launcher_tray_menu(
     window_hidden: bool,
     primary_game_name: &str,
     has_update: bool,
+    zh: bool,
 ) -> TrayMenuModel {
     let toggle_label = if window_hidden {
-        "Show Unbound Engine Hub"
+        if zh {
+            "显示 Unbound Engine Hub"
+        } else {
+            "Show Unbound Engine Hub"
+        }
+    } else if zh {
+        "最小化到托盘"
     } else {
         "Hide to Tray"
     };
     let play_label = if has_update {
-        format!("Update & Play {primary_game_name}")
+        if zh {
+            format!("更新并启动 {primary_game_name}")
+        } else {
+            format!("Update & Play {primary_game_name}")
+        }
+    } else if zh {
+        format!("启动 {primary_game_name}")
     } else {
         format!("Play {primary_game_name}")
     };
@@ -185,10 +218,24 @@ pub fn build_launcher_tray_menu(
         TrayMenuNode::action(TRAY_MENU_SHOW_HIDE, toggle_label),
         TrayMenuNode::action(TRAY_MENU_PLAY_PRIMARY, play_label),
         TrayMenuNode::separator(),
-        TrayMenuNode::action(TRAY_MENU_CHECK_UPDATES, "Check for Updates"),
-        TrayMenuNode::action(TRAY_MENU_SETTINGS, "Settings"),
+        TrayMenuNode::action(
+            TRAY_MENU_CHECK_UPDATES,
+            if zh {
+                "检查更新"
+            } else {
+                "Check for Updates"
+            },
+        ),
+        TrayMenuNode::action(TRAY_MENU_SETTINGS, if zh { "设置" } else { "Settings" }),
         TrayMenuNode::separator(),
-        TrayMenuNode::action(TRAY_MENU_QUIT, "Quit Unbound Engine Hub"),
+        TrayMenuNode::action(
+            TRAY_MENU_QUIT,
+            if zh {
+                "退出 Unbound Engine Hub"
+            } else {
+                "Quit Unbound Engine Hub"
+            },
+        ),
     ])
 }
 
