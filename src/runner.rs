@@ -13,6 +13,7 @@ use unbound_updater::{
     ProgressSink, SharedNetworkProfile, StagedUpdateReport, SystemProcessLauncher,
     ThrottledProgressReporter, UpdateCheckSummary, UpdateCoordinator, UpdateProgressSnapshot,
     build_rollback_backup_dir, commit_and_launch_updater, current_unix_secs,
+    shared_mirror_race_cache,
 };
 use unbound_updater_core::{
     FileReplacement, FileTransactionOptions, ManifestSignatureVerifier, SemVer,
@@ -258,13 +259,20 @@ fn build_verifier(
     Ok(Some(Arc::new(verifier)))
 }
 
-/// 构造出站 HTTP 抓取器（复用 `unbound-updater` 内置镜像与重试策略）。
-fn build_fetcher() -> Result<MirrorArtifactFetcher, LauncherError> {
-    let profile = SharedNetworkProfile::default();
+/// 构造绑定指定网络档案的出站 HTTP 抓取器（复用 `unbound-ui` / `unbound-updater` 的代理、超时、镜像竞速与断点续传策略）。
+fn build_fetcher_with_profile(
+    profile: SharedNetworkProfile,
+) -> Result<MirrorArtifactFetcher, LauncherError> {
     let ua = format!("unbound-engine-hub/{LAUNCHER_VERSION}");
     let client = MirrorHttpClient::new(profile, ua)
-        .map_err(|err| LauncherError::Update(format!("failed to initialize HTTP client: {err}")))?;
+        .map_err(|err| LauncherError::Update(format!("failed to initialize HTTP client: {err}")))?
+        .with_race_cache(shared_mirror_race_cache());
     Ok(MirrorArtifactFetcher::new(client))
+}
+
+/// 构造默认网络档案的出站 HTTP 抓取器（供无头 CLI 兼容入口使用）。
+fn build_fetcher() -> Result<MirrorArtifactFetcher, LauncherError> {
+    build_fetcher_with_profile(SharedNetworkProfile::default())
 }
 
 /// 为指定 [`ResolvedGameConfig`] 构造游戏轨道 `IncrementalUpdateRequest`。
@@ -388,13 +396,14 @@ pub fn build_launcher_update_request(
     })
 }
 
-/// 检查指定游戏的远端更新或在线首装信息（带超时保护）。
-pub fn check_game_update_with_timeout(
+/// 使用指定网络档案检查游戏的远端更新或在线首装信息（带超时保护，自动复用设置页代理与镜像池）。
+pub fn check_game_update_with_profile(
     launcher_dir: &Path,
     game: &ResolvedGameConfig,
     updater_helper: &str,
     offline: bool,
     timeout: Duration,
+    profile: SharedNetworkProfile,
 ) -> FastCheckOutcome {
     if offline || !game.has_update_source() {
         return FastCheckOutcome::Skipped;
@@ -422,7 +431,7 @@ pub fn check_game_update_with_timeout(
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let res = (|| -> Result<UpdateCheckSummary, LauncherError> {
-            let fetcher = build_fetcher()?;
+            let fetcher = build_fetcher_with_profile(profile)?;
             let reporter = ThrottledProgressReporter::new(Arc::new(|_| {}));
             let coord = UpdateCoordinator::new(reporter);
             coord
@@ -463,6 +472,24 @@ pub fn check_game_update_with_timeout(
             ),
         },
     }
+}
+
+/// 检查指定游戏的远端更新或在线首装信息（默认网络档案兼容入口）。
+pub fn check_game_update_with_timeout(
+    launcher_dir: &Path,
+    game: &ResolvedGameConfig,
+    updater_helper: &str,
+    offline: bool,
+    timeout: Duration,
+) -> FastCheckOutcome {
+    check_game_update_with_profile(
+        launcher_dir,
+        game,
+        updater_helper,
+        offline,
+        timeout,
+        SharedNetworkProfile::default(),
+    )
 }
 
 /// 执行带超时保护的静默快检（单游戏兼容入口）。
@@ -519,12 +546,13 @@ pub fn check_launcher_self_update(
     }
 }
 
-/// 在线首装或增量更新指定游戏（自动处理空目录首装与已有版本增量补丁）。
-pub fn install_or_update_game(
+/// 使用指定网络档案在线首装或增量更新游戏（自动继承代理、镜像池与自适应并发策略）。
+pub fn install_or_update_game_with_profile(
     launcher_dir: &Path,
     game: &ResolvedGameConfig,
     updater_helper: &str,
     force_verify_repair: bool,
+    profile: SharedNetworkProfile,
     progress_sink: ProgressSink,
 ) -> Result<StagedUpdateReport, LauncherError> {
     let current_game_version = if force_verify_repair {
@@ -536,13 +564,14 @@ pub fn install_or_update_game(
         }
     };
     fs::create_dir_all(&game.game_dir)?;
-    let req = build_resolved_game_update_request(
+    let mut req = build_resolved_game_update_request(
         launcher_dir,
         game,
         updater_helper,
         &current_game_version,
     )?;
-    let fetcher = build_fetcher()?;
+    req.concurrency = Some(profile.download.resolve_concurrency());
+    let fetcher = build_fetcher_with_profile(profile)?;
     let reporter = ThrottledProgressReporter::new(progress_sink);
     let coord = UpdateCoordinator::new(reporter);
 
@@ -552,6 +581,24 @@ pub fn install_or_update_game(
 
     apply_staged_resolved_game_update(launcher_dir, game, &report)?;
     Ok(report)
+}
+
+/// 在线首装或增量更新指定游戏（默认网络档案兼容入口）。
+pub fn install_or_update_game(
+    launcher_dir: &Path,
+    game: &ResolvedGameConfig,
+    updater_helper: &str,
+    force_verify_repair: bool,
+    progress_sink: ProgressSink,
+) -> Result<StagedUpdateReport, LauncherError> {
+    install_or_update_game_with_profile(
+        launcher_dir,
+        game,
+        updater_helper,
+        force_verify_repair,
+        SharedNetworkProfile::default(),
+        progress_sink,
+    )
 }
 
 /// 将已暂存的游戏更新原地原子替换到 `game.game_dir`，并写入隔离游戏回执。
@@ -818,7 +865,9 @@ mod tests {
         let game = ResolvedGameConfig {
             id: "dev.unbound.demo".to_owned(),
             name: "Demo".to_owned(),
+            name_zh: None,
             description: String::new(),
+            description_zh: None,
             game_dir: game_dir.clone(),
             executable: game_dir.join("demo.exe"),
             working_dir: game_dir.clone(),

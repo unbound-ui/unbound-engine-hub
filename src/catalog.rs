@@ -3,12 +3,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use unbound_updater::{
+    MirrorHttpClient, MirrorRequestOptions, SharedNetworkProfile, shared_mirror_race_cache,
+};
 
 use crate::config::{
     CatalogSection, DEFAULT_FAST_CHECK_TIMEOUT_MS, GameEntryConfig, GameUpdateSection,
@@ -88,9 +90,15 @@ pub struct CatalogGameEntry {
     pub id: String,
     /// User-facing display name.
     pub name: String,
+    /// Optional Simplified Chinese display name.
+    #[serde(default)]
+    pub name_zh: Option<String>,
     /// Optional description shown on the detail page.
     #[serde(default)]
     pub description: String,
+    /// Optional Simplified Chinese description shown on the detail page.
+    #[serde(default)]
+    pub description_zh: Option<String>,
     /// Relative executable path inside the isolated demo install directory.
     pub executable: String,
     /// Optional relative working directory inside the isolated demo install directory.
@@ -141,7 +149,19 @@ impl CatalogGameEntry {
         GameEntryConfig {
             id: self.id.trim().to_owned(),
             name: self.name.trim().to_owned(),
+            name_zh: self
+                .name_zh
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
             description: self.description.clone(),
+            description_zh: self
+                .description_zh
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
             executable: self.executable.trim().to_owned(),
             working_dir: self
                 .working_dir
@@ -311,28 +331,62 @@ pub fn effective_catalog_settings(section: &CatalogSection) -> CatalogSection {
     out
 }
 
+/// Extracts `(scheme, host)` from a validated HTTP(S) URL without pulling in `reqwest::Url`.
+fn split_url_scheme_and_host(url: &str) -> Option<(&str, &str)> {
+    let (scheme, rest) = url.split_once("://")?;
+    if rest.is_empty() || rest.chars().any(char::is_whitespace) || rest.contains('\0') {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() {
+        return None;
+    }
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    if host_port.is_empty() {
+        return None;
+    }
+    let host = if let Some(bracketed) = host_port.strip_prefix('[') {
+        let end = bracketed.find(']')?;
+        &host_port[..=end + 1]
+    } else {
+        host_port.split(':').next()?
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some((scheme, host))
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "localhost" | "[::1]")
+}
+
+fn is_loopback_catalog_url(url: &str) -> bool {
+    split_url_scheme_and_host(url).is_some_and(|(_, host)| is_loopback_host(host))
+}
+
 /// Validates a remote catalog URL.
 ///
 /// Only `https://` URLs are allowed by default. Plaintext `http://` is strictly
 /// permitted only for loopback hosts (`127.0.0.1`, `localhost`, `[::1]`) used in
 /// local testing.
-pub fn validate_catalog_url(raw: &str) -> Result<reqwest::Url, CatalogError> {
+pub fn validate_catalog_url(raw: &str) -> Result<String, CatalogError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(CatalogError::InvalidUrl(
             "catalog URL cannot be empty".to_owned(),
         ));
     }
-    let parsed = reqwest::Url::parse(trimmed)
-        .map_err(|err| CatalogError::InvalidUrl(format!("malformed URL `{trimmed}`: {err}")))?;
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| CatalogError::InvalidUrl(format!("URL `{trimmed}` is missing host")))?;
-    match parsed.scheme() {
-        "https" => Ok(parsed),
-        "http" if matches!(host, "127.0.0.1" | "localhost" | "[::1]") => Ok(parsed),
-        scheme => Err(CatalogError::InvalidUrl(format!(
-            "unsupported or insecure catalog URL scheme `{scheme}` for host `{host}` (HTTPS required)"
+    let (scheme, host) = split_url_scheme_and_host(trimmed).ok_or_else(|| {
+        CatalogError::InvalidUrl(format!(
+            "malformed URL `{trimmed}` (missing scheme or host)"
+        ))
+    })?;
+    match scheme {
+        "https" => Ok(trimmed.to_owned()),
+        "http" if is_loopback_host(host) => Ok(trimmed.to_owned()),
+        other => Err(CatalogError::InvalidUrl(format!(
+            "unsupported or insecure catalog URL scheme `{other}` for host `{host}` (HTTPS required)"
         ))),
     }
 }
@@ -547,86 +601,116 @@ pub fn load_initial_catalog(cache_path: &Path) -> ResolvedCatalog {
     }
 }
 
-/// Fetches the remote catalog with conditional `If-None-Match` and atomic cache update.
-pub fn fetch_remote_catalog(
-    url: &str,
-    timeout: Duration,
+/// Persists a freshly fetched catalog payload and compares it against the existing cache.
+fn finish_catalog_fetch(
+    source_url: String,
+    body: &str,
     cache_path: &Path,
 ) -> Result<CatalogFetchOutcome, CatalogError> {
-    let parsed_url = validate_catalog_url(url)?;
-    let existing_cache = read_catalog_cache(cache_path);
-    let cached_etag = existing_cache
-        .as_ref()
-        .filter(|c| c.source_url == parsed_url.as_str())
-        .and_then(|c| c.etag.clone());
-
-    let user_agent = format!("unbound-engine-hub/{}", env!("CARGO_PKG_VERSION"));
-    let client = reqwest::blocking::Client::builder()
-        .timeout(timeout.max(Duration::from_millis(200)))
-        .user_agent(user_agent)
-        .build()
-        .map_err(|err| CatalogError::Http(format!("failed to build HTTP client: {err}")))?;
-
-    let mut req = client
-        .get(parsed_url.clone())
-        .header(reqwest::header::ACCEPT, "application/json");
-    if let Some(ref etag) = cached_etag {
-        req = req.header(reqwest::header::IF_NONE_MATCH, etag.as_str());
-    }
-
-    let resp = req
-        .send()
-        .map_err(|err| CatalogError::Http(err.to_string()))?;
-    let status = resp.status();
-
-    if status == reqwest::StatusCode::NOT_MODIFIED {
-        if let Some(cached) = existing_cache {
-            return Ok(CatalogFetchOutcome::NotModified {
-                catalog: cached.catalog,
-            });
-        }
-        return Err(CatalogError::Http(
-            "received 304 Not Modified without a valid local cache".to_owned(),
-        ));
-    }
-
-    if !status.is_success() {
-        return Err(CatalogError::Http(format!(
-            "unexpected HTTP status {}",
-            status.as_u16()
-        )));
-    }
-
-    let etag = resp
-        .headers()
-        .get(reqwest::header::ETAG)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-
-    let mut body = String::new();
-    let mut limited = resp.take(MAX_CATALOG_RESPONSE_BYTES + 1);
-    limited
-        .read_to_string(&mut body)
-        .map_err(|err| CatalogError::Http(format!("failed reading response body: {err}")))?;
     if body.len() as u64 > MAX_CATALOG_RESPONSE_BYTES {
         return Err(CatalogError::Validation(format!(
             "catalog response exceeded maximum allowed size ({MAX_CATALOG_RESPONSE_BYTES} bytes)"
         )));
     }
-
-    let catalog = parse_and_validate_catalog(&body)?;
+    let catalog = parse_and_validate_catalog(body)?;
+    if let Some(existing) = read_catalog_cache(cache_path)
+        && existing.source_url == source_url
+        && existing.catalog == catalog
+    {
+        return Ok(CatalogFetchOutcome::NotModified { catalog });
+    }
     let cache_file = CatalogCacheFile {
         schema_version: CATALOG_CACHE_SCHEMA_VERSION,
-        source_url: parsed_url.to_string(),
-        etag: etag.clone(),
+        source_url,
+        etag: None,
         fetched_at_unix_secs: current_unix_secs(),
         catalog: catalog.clone(),
     };
     let _ = write_catalog_cache_atomic(cache_path, &cache_file);
+    Ok(CatalogFetchOutcome::Updated {
+        catalog,
+        etag: None,
+    })
+}
 
-    Ok(CatalogFetchOutcome::Updated { catalog, etag })
+/// Fetches the remote catalog through `unbound-ui`'s unified network & download client
+/// (`UnifiedDownloadClient`), automatically inheriting proxy, bypass list, timeout, and
+/// mirror pool settings from Settings -> Network & Proxy.
+#[cfg(feature = "gui")]
+pub fn fetch_remote_catalog_with_client(
+    client: &unbound_ui::updater::UnifiedDownloadClient,
+    url: &str,
+    cache_path: &Path,
+) -> Result<CatalogFetchOutcome, CatalogError> {
+    let validated_url = validate_catalog_url(url)?;
+    let allow_mirror = !is_loopback_catalog_url(&validated_url);
+    let body = client
+        .fetch_text(&validated_url, allow_mirror)
+        .map_err(|err| CatalogError::Http(err.to_string()))?;
+    finish_catalog_fetch(validated_url, &body, cache_path)
+}
+
+/// Attempts a remote catalog refresh via `UnifiedDownloadClient` and silently degrades to
+/// `cache -> bundled` on any error.
+#[cfg(feature = "gui")]
+#[must_use]
+pub fn refresh_catalog_with_client(
+    client: &unbound_ui::updater::UnifiedDownloadClient,
+    settings: &CatalogSection,
+    cache_path: &Path,
+) -> ResolvedCatalog {
+    let effective = effective_catalog_settings(settings);
+    if effective.enabled {
+        match fetch_remote_catalog_with_client(client, &effective.url, cache_path) {
+            Ok(CatalogFetchOutcome::Updated { catalog, .. }) => {
+                return ResolvedCatalog {
+                    layer: CatalogLayer::Remote,
+                    catalog,
+                };
+            }
+            Ok(CatalogFetchOutcome::NotModified { catalog }) => {
+                return ResolvedCatalog {
+                    layer: CatalogLayer::Cache,
+                    catalog,
+                };
+            }
+            Err(_) => {}
+        }
+    }
+    load_initial_catalog(cache_path)
+}
+
+/// Fetches the remote catalog via `unbound-updater`'s unified [`MirrorHttpClient`] and
+/// updates the local atomic cache.
+pub fn fetch_remote_catalog(
+    url: &str,
+    timeout: Duration,
+    cache_path: &Path,
+) -> Result<CatalogFetchOutcome, CatalogError> {
+    let validated_url = validate_catalog_url(url)?;
+    let allow_mirror = !is_loopback_catalog_url(&validated_url);
+    let mut profile = SharedNetworkProfile::default();
+    profile.proxy.timeout_secs = timeout.as_secs().clamp(1, 300);
+    let user_agent = format!("unbound-engine-hub/{}", env!("CARGO_PKG_VERSION"));
+    let client = MirrorHttpClient::new(profile, user_agent)
+        .map_err(|err| CatalogError::Http(format!("failed to build HTTP client: {err}")))?
+        .with_race_cache(shared_mirror_race_cache());
+    let options = if allow_mirror {
+        MirrorRequestOptions::public_read_only()
+    } else {
+        MirrorRequestOptions::default()
+    };
+    let resp = client
+        .get_bytes(&validated_url, &options, None)
+        .map_err(|err| CatalogError::Http(err.to_string()))?;
+    if resp.bytes.len() as u64 > MAX_CATALOG_RESPONSE_BYTES {
+        return Err(CatalogError::Validation(format!(
+            "catalog response exceeded maximum allowed size ({MAX_CATALOG_RESPONSE_BYTES} bytes)"
+        )));
+    }
+    let body = String::from_utf8(resp.bytes)
+        .map_err(|err| CatalogError::Http(format!("catalog response is not valid UTF-8: {err}")))?;
+    finish_catalog_fetch(validated_url, &body, cache_path)
 }
 
 /// Attempts a remote catalog refresh and silently degrades to `cache -> bundled` on any error.
@@ -733,7 +817,6 @@ mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use crate::config::{DEFAULT_DIORAMA_GAME_ID, DEFAULT_GAME_ID, sanitize_app_id};
 
@@ -867,58 +950,34 @@ mod tests {
     }
 
     #[test]
-    fn remote_fetch_discovers_third_demo_caches_atomically_and_handles_304() {
+    fn remote_fetch_discovers_third_demo_caches_atomically_and_deduplicates_unchanged() {
         let dir = tempfile::tempdir().unwrap();
         let cache_path = dir.path().join(CATALOG_CACHE_FILENAME);
         let body = sample_three_demo_catalog_json();
-        let seen_if_none_match = Arc::new(AtomicUsize::new(0));
-        let seen_clone = Arc::clone(&seen_if_none_match);
 
         let (url, handle) = spawn_mock_http_server(
-            move |headers, seq| {
-                if seq == 0 {
-                    assert!(
-                        !headers.contains_key("if-none-match"),
-                        "first request should not send If-None-Match"
-                    );
-                    MockResponse {
-                        status_line: "HTTP/1.1 200 OK".to_owned(),
-                        headers: vec![
-                            ("Content-Type".to_owned(), "application/json".to_owned()),
-                            ("ETag".to_owned(), "\"catalog-v4\"".to_owned()),
-                        ],
-                        body: body.clone(),
-                    }
-                } else {
-                    if headers.get("if-none-match").map(String::as_str) == Some("\"catalog-v4\"") {
-                        seen_clone.fetch_add(1, Ordering::SeqCst);
-                    }
-                    MockResponse {
-                        status_line: "HTTP/1.1 304 Not Modified".to_owned(),
-                        headers: vec![("ETag".to_owned(), "\"catalog-v4\"".to_owned())],
-                        body: String::new(),
-                    }
-                }
+            move |_headers, _seq| MockResponse {
+                status_line: "HTTP/1.1 200 OK".to_owned(),
+                headers: vec![("Content-Type".to_owned(), "application/json".to_owned())],
+                body: body.clone(),
             },
             2,
         );
 
         let first = fetch_remote_catalog(&url, Duration::from_secs(4), &cache_path).unwrap();
         match first {
-            CatalogFetchOutcome::Updated { catalog, etag } => {
+            CatalogFetchOutcome::Updated { catalog, .. } => {
                 assert_eq!(catalog.games.len(), 3);
                 assert_eq!(catalog.games[2].id, "dev.unbound.racing-demo");
-                assert_eq!(etag.as_deref(), Some("\"catalog-v4\""));
             }
             other => panic!("expected Updated outcome, got {other:?}"),
         }
 
         assert!(cache_path.is_file());
         let cached = read_catalog_cache(&cache_path).expect("cache file must be readable");
-        assert_eq!(cached.etag.as_deref(), Some("\"catalog-v4\""));
         assert_eq!(cached.catalog.games.len(), 3);
 
-        // Second request must send If-None-Match and handle 304 Not Modified cleanly.
+        // Second identical fetch detects unchanged catalog and returns NotModified.
         let second = fetch_remote_catalog(&url, Duration::from_secs(4), &cache_path).unwrap();
         match second {
             CatalogFetchOutcome::NotModified { catalog } => {
@@ -928,7 +987,6 @@ mod tests {
             other => panic!("expected NotModified outcome, got {other:?}"),
         }
         handle.join().unwrap();
-        assert_eq!(seen_if_none_match.load(Ordering::SeqCst), 1);
 
         // Newly discovered 3rd demo resolves to its own isolated install directory.
         let cfg = LauncherConfig::default_standalone();

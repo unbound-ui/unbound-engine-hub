@@ -29,19 +29,18 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
 thiserror = "2"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "default-tls", "socks", "system-proxy"] }
 unbound-updater = { git = "https://github.com/unbound-ui/unbound-updater.git", rev = "29948eef06c7917e2a224afb2d5f2f21ae24ac9e" }
 unbound-updater-core = { git = "https://github.com/unbound-ui/unbound-updater.git", rev = "29948eef06c7917e2a224afb2d5f2f21ae24ac9e" }
-unbound-abi = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "7b6f5e01ce605d924cfaf967682ac3ce3800191e", optional = true }
-unbound-app = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "7b6f5e01ce605d924cfaf967682ac3ce3800191e", optional = true }
-unbound-icons = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "7b6f5e01ce605d924cfaf967682ac3ce3800191e", optional = true }
-unbound-math = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "7b6f5e01ce605d924cfaf967682ac3ce3800191e", optional = true }
-unbound-platform = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "7b6f5e01ce605d924cfaf967682ac3ce3800191e", optional = true }
-unbound-settings = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "7b6f5e01ce605d924cfaf967682ac3ce3800191e", optional = true }
-unbound-settings-core = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "7b6f5e01ce605d924cfaf967682ac3ce3800191e", optional = true }
-unbound-theme = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "7b6f5e01ce605d924cfaf967682ac3ce3800191e", optional = true }
-unbound-ui = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "7b6f5e01ce605d924cfaf967682ac3ce3800191e", optional = true }
-unbound-widgets = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "7b6f5e01ce605d924cfaf967682ac3ce3800191e", optional = true }
+unbound-abi = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "85645da5b4ec28e3fb7dabba72a7a4a3f4cf9536", optional = true }
+unbound-app = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "85645da5b4ec28e3fb7dabba72a7a4a3f4cf9536", optional = true }
+unbound-icons = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "85645da5b4ec28e3fb7dabba72a7a4a3f4cf9536", optional = true }
+unbound-math = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "85645da5b4ec28e3fb7dabba72a7a4a3f4cf9536", optional = true }
+unbound-platform = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "85645da5b4ec28e3fb7dabba72a7a4a3f4cf9536", optional = true }
+unbound-settings = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "85645da5b4ec28e3fb7dabba72a7a4a3f4cf9536", optional = true }
+unbound-settings-core = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "85645da5b4ec28e3fb7dabba72a7a4a3f4cf9536", optional = true }
+unbound-theme = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "85645da5b4ec28e3fb7dabba72a7a4a3f4cf9536", optional = true }
+unbound-ui = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "85645da5b4ec28e3fb7dabba72a7a4a3f4cf9536", features = ["updater"], optional = true }
+unbound-widgets = { git = "https://github.com/unbound-ui/unbound-ui.git", rev = "85645da5b4ec28e3fb7dabba72a7a4a3f4cf9536", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
