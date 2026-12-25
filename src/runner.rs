@@ -972,4 +972,58 @@ mod tests {
         assert!(files.contains(&"unbound-launcher.exe".to_owned()));
         assert!(files.contains(&"game/survivor-demo.exe".to_owned()));
     }
+
+    #[test]
+    fn default_three_demos_have_isolated_install_and_update_cache_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let launcher_dir = dir.path().join("hub");
+        fs::create_dir_all(&launcher_dir).unwrap();
+
+        let cfg = LauncherConfig::default_standalone();
+        let games = cfg.resolve_games(&launcher_dir);
+        assert_eq!(games.len(), 3);
+
+        let update_dirs: std::collections::HashSet<PathBuf> = games
+            .iter()
+            .map(|g| resolve_updates_dir_for_id(&launcher_dir, &g.id))
+            .collect();
+        assert_eq!(update_dirs.len(), 3);
+
+        // 仅在临时目录模拟第 2 个 Demo 安装，验证互不干扰。
+        let isolated_root = dir.path().join("demos");
+        let isolated_games: Vec<ResolvedGameConfig> = games
+            .into_iter()
+            .map(|mut g| {
+                let gdir = isolated_root.join(sanitize_app_id(&g.id));
+                let exe_name = g.executable.file_name().unwrap().to_os_string();
+                g.game_dir = gdir.clone();
+                g.executable = gdir.join(exe_name);
+                g.working_dir = gdir;
+                g
+            })
+            .collect();
+
+        fs::create_dir_all(&isolated_games[1].game_dir).unwrap();
+        fs::write(&isolated_games[1].executable, b"diorama-bin").unwrap();
+        fs::write(
+            isolated_games[1].game_dir.join(GAME_RECEIPT_FILENAME),
+            r#"{"schema_version":1,"app_id":"dev.unbound.diorama-demo","version":"0.3.0","installed_files":["diorama-demo.exe"]}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            detect_game_install_state(&launcher_dir, &isolated_games[0]),
+            GameInstallState::NotInstalled
+        );
+        assert_eq!(
+            detect_game_install_state(&launcher_dir, &isolated_games[1]),
+            GameInstallState::Installed {
+                version: "0.3.0".to_owned()
+            }
+        );
+        assert_eq!(
+            detect_game_install_state(&launcher_dir, &isolated_games[2]),
+            GameInstallState::NotInstalled
+        );
+    }
 }

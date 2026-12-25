@@ -2382,4 +2382,59 @@ mod tests {
         );
         click_point(&mut rt, check_all_rect.center());
     }
+
+    #[test]
+    fn sidebar_lists_and_switches_all_three_default_demos() {
+        let (_dir, mut rt) = build_test_runtime();
+
+        assert_eq!(rt.state().games.len(), 3);
+        assert_eq!(rt.state().selected_nav_id, NAV_GAME_BASE);
+        assert_eq!(rt.state().selected_game_index(), Some(0));
+
+        // 校验 3 个内置 Demo 各自拥有独立隔离安装目录，互不重叠。
+        let unique_dirs: std::collections::HashSet<PathBuf> = rt
+            .state()
+            .games
+            .iter()
+            .map(|g| g.config.game_dir.clone())
+            .collect();
+        assert_eq!(unique_dirs.len(), 3);
+
+        // 切换到「更新」页验证 3 个托管 Demo 条目全部渲染且独立存在。
+        let nav_rect = rt
+            .widget_rect(keys::NAV_VIEW)
+            .expect("NAV_VIEW must be laid out");
+        let updates_footer_pos = Vec2::new(nav_rect.origin.x + 80.0, nav_rect.max().y - 68.0);
+        click_point(&mut rt, updates_footer_pos);
+        assert_eq!(rt.state().selected_nav_id, NAV_UPDATES_ID);
+
+        for idx in 0..3u64 {
+            let row_rect = rt
+                .widget_rect(keys::MANAGED_APP_ROW_BASE + idx)
+                .expect("managed app row must render for each demo");
+            assert!(
+                row_rect.origin.x >= nav_rect.max().x,
+                "managed app row {idx} must sit inside content pane"
+            );
+        }
+
+        // 依次点击左侧导航栏中的 3 个 Demo 条目（顶部为 Header，下方依次为第 0/1/2 项）并验证切换生效。
+        let nav_item_positions = [
+            Vec2::new(nav_rect.origin.x + 80.0, nav_rect.origin.y + 52.0),
+            Vec2::new(nav_rect.origin.x + 80.0, nav_rect.origin.y + 92.0),
+            Vec2::new(nav_rect.origin.x + 80.0, nav_rect.origin.y + 132.0),
+        ];
+        for (expected_idx, pos) in nav_item_positions.into_iter().enumerate() {
+            click_point(&mut rt, pos);
+            assert_eq!(
+                rt.state().selected_game_index(),
+                Some(expected_idx),
+                "clicking demo sidebar item {expected_idx} at {pos:?} must switch active game"
+            );
+            assert!(
+                rt.widget_rect(keys::BTN_PRIMARY).is_some(),
+                "BTN_PRIMARY must render for demo {expected_idx}"
+            );
+        }
+    }
 }
