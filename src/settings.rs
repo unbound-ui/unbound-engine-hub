@@ -1,5 +1,3 @@
-//! 集成 `unbound-ui` 框架内置声明式设置系统与统一更新/网络桥接（默认生效模块 + 原子 JSON 持久化）。
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -31,42 +29,27 @@ use unbound_updater::SharedNetworkProfile;
 use crate::config::{DEFAULT_LAUNCHER_GITHUB_REPO, LauncherConfig, default_launcher_data_dir};
 use crate::runner::{LAUNCHER_VERSION, resolve_updates_dir_for_id};
 
-/// 设置视图外框容器节点键。
 pub const SETTINGS_VIEW_HOST_KEY: u64 = 0x4C4E_5345_5454_0001;
-/// 设置视图根节点键。
 pub const SETTINGS_VIEW_ROOT_KEY: u64 = 0x4C4E_5345_5454_0002;
 
-/// 启动器窗口关闭策略。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum LauncherCloseAction {
-    /// 最小化到系统托盘保持后台轮询。
     MinimizeToTray,
-    /// 直接退出整个启动器进程。
     ExitApp,
 }
 
-/// 设置页点击事件的处理结果。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct SettingsClickOutcome {
-    /// 设置状态或视图是否发生变化。
     pub changed: bool,
-    /// 是否已完成外部更新交接并需要主进程立即退出。
     pub exit_after_handoff: bool,
 }
 
-/// 启动器设置运行时状态容器（集成框架内置「更新」与「网络与代理」统一桥接）。
 pub struct LauncherSettingsHost {
-    /// 统一设置控制器（持有 `SettingsStore`、`SettingsRegistry`、`SettingsViewState` 与原子持久化后端）。
     pub controller: SettingsController,
-    /// 框架内置更新运行时与设置页桥接器（驱动「设置 -> 更新」及统一网络档案）。
     updater_bridge: Option<UpdateSettingsBridge>,
-    /// 当前解析生效的界面语言。
     pub locale: Locale,
-    /// 系统深色模式快照。
     pub system_dark: bool,
-    /// 系统强调色快照。
     pub system_accent: Option<Color>,
-    /// 系统透明效果开关快照。
     pub system_transparency_enabled: bool,
 }
 
@@ -118,7 +101,6 @@ fn build_updater_bridge(
 }
 
 impl LauncherSettingsHost {
-    /// 从 `%LOCALAPPDATA%\Unbound\EngineHub\settings.json` 加载并构建完整框架设置控制器与内置更新桥接。
     #[must_use]
     pub fn load_default_with_updater(
         system_dark: bool,
@@ -138,14 +120,12 @@ impl LauncherSettingsHost {
         )
     }
 
-    /// 从默认路径加载并构建框架设置控制器（使用默认独立配置初始化内置更新桥接）。
     #[must_use]
     pub fn load_default(system_dark: bool) -> Self {
         let path = default_launcher_data_dir().join("settings.json");
         Self::load_from_path(path, system_dark)
     }
 
-    /// 从指定路径加载并构建框架设置控制器（使用默认独立配置初始化内置更新桥接）。
     #[must_use]
     pub fn load_from_path(path: PathBuf, system_dark: bool) -> Self {
         let launcher_dir = path
@@ -164,7 +144,6 @@ impl LauncherSettingsHost {
         )
     }
 
-    /// 从指定路径加载并构建完整框架设置控制器与 [`UpdateSettingsBridge`]。
     #[must_use]
     pub fn load_from_path_with_updater(
         path: PathBuf,
@@ -222,7 +201,6 @@ impl LauncherSettingsHost {
         }
     }
 
-    /// 在后台水合更新运行时并在允许时触发启动自动检查。
     pub fn hydrate_updater(&self) {
         if let Some(ref bridge) = self.updater_bridge {
             let _ = bridge.hydrate_in_background();
@@ -230,21 +208,18 @@ impl LauncherSettingsHost {
         }
     }
 
-    /// 将当前更新桥接状态同步到 `SettingsViewState`。
     pub fn sync_updater_state(&mut self) {
         if let Some(ref bridge) = self.updater_bridge {
             bridge.sync(self.controller.view_state_mut());
         }
     }
 
-    /// 切换内置设置页至「更新」模块。
     pub fn open_updates_module(&mut self) {
         self.controller.view_state_mut().active_module =
             SettingsModuleId::Builtin(BuiltinSettingsModule::Updates);
         self.sync_updater_state();
     }
 
-    /// 触发一次框架内置的启动器更新检查（例如来自托盘菜单的「检查更新」）。
     pub fn trigger_launcher_update_check(&mut self) {
         if let Some(ref bridge) = self.updater_bridge {
             let (store, view_state, _) = self.controller.parts_mut();
@@ -252,7 +227,6 @@ impl LauncherSettingsHost {
         }
     }
 
-    /// 返回启动器自身是否存在待处理更新或就绪更新包。
     #[must_use]
     pub fn has_launcher_update(&self) -> bool {
         self.updater_bridge.as_ref().is_some_and(|bridge| {
@@ -260,7 +234,6 @@ impl LauncherSettingsHost {
         })
     }
 
-    /// 构造与「设置 -> 网络与代理」及更新桥接共享同一网络档案的 [`UnifiedDownloadClient`]。
     pub fn build_download_client(&self) -> Result<UnifiedDownloadClient, String> {
         if let Some(ref bridge) = self.updater_bridge {
             return bridge
@@ -272,7 +245,6 @@ impl LauncherSettingsHost {
             .map_err(|err| err.to_string())
     }
 
-    /// 返回当前生效的 [`SharedNetworkProfile`]（将框架设置中心的代理/镜像/并发配置桥接至游戏更新引擎）。
     #[must_use]
     pub fn active_network_profile(&self) -> SharedNetworkProfile {
         let ui_profile = match self.updater_bridge {
@@ -285,25 +257,21 @@ impl LauncherSettingsHost {
             .unwrap_or_default()
     }
 
-    /// 返回当前实际生效的主题种类（`Light` / `Dark` / `HighContrast`）。
     #[must_use]
     pub fn effective_theme(&self) -> ThemeKind {
         store_effective_theme_kind(self.controller.store(), self.system_dark)
     }
 
-    /// 解析当前「关闭主窗口」动作（默认最小化到托盘，用户可在框架设置中切换为直接退出）。
     #[must_use]
     pub fn resolve_close_action(&self) -> LauncherCloseAction {
         let policy = store_window_close_policy(self.controller.store());
         match policy.unwrap_or_default() {
             PROMPT_ACTION_WINDOW_CLOSE_EXIT => LauncherCloseAction::ExitApp,
             PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY => LauncherCloseAction::MinimizeToTray,
-            // 未显式选择（如 `ask`）时，独立托盘启动器默认最小化到托盘。
             _ => LauncherCloseAction::MinimizeToTray,
         }
     }
 
-    /// 将当前全部框架设置（主题、强调色、材质、背景、缩放、字体、动效、语言、帧节流等）同步至 [`AppContext`]。
     pub fn sync_to_context(&mut self, ctx: &mut AppContext) {
         self.controller
             .apply_to_context(ctx, self.system_dark, self.system_accent);
@@ -345,7 +313,6 @@ impl LauncherSettingsHost {
         ctx.set_transparency_enabled(self.system_transparency_enabled);
     }
 
-    /// 构造设置视图渲染配置。
     #[must_use]
     pub fn build_view_config(
         locale: Locale,
@@ -361,7 +328,6 @@ impl LauncherSettingsHost {
             .with_system_transparency(system_transparency_enabled)
     }
 
-    /// 在当前弹性内容容器内声明式渲染完整框架设置页面（每帧渲染前同步更新桥接状态）。
     pub fn render_into(&mut self, view: &mut ViewBuilder<'_>) {
         self.sync_updater_state();
 
@@ -394,7 +360,6 @@ impl LauncherSettingsHost {
         });
     }
 
-    /// 同步设置页内文本输入框（搜索框、Hex、代理等）到 `SettingsViewState`。
     pub fn sync_text_inputs(&mut self, ctx: &AppContext) -> bool {
         let prev_query = self.controller.view_state().search_query.clone();
         let prev_hex = self.controller.view_state().hex_input.clone();
@@ -415,7 +380,6 @@ impl LauncherSettingsHost {
             || vs.proxy_port_input != prev_proxy_port
     }
 
-    /// 处理设置页内节点点击事件，转发至更新桥接并实时同步至 [`AppContext`] 与持久化落盘。
     pub fn handle_click(&mut self, node: u64, ctx: &mut AppContext) -> SettingsClickOutcome {
         let prev_vs = self.controller.view_state().clone();
         let event = self.controller.decode_and_handle_action(
@@ -455,7 +419,6 @@ impl LauncherSettingsHost {
         }
     }
 
-    /// 处理设置页内滑块与取色器拖拽事件。
     pub fn handle_drag(&mut self, node: u64, ctx: &mut AppContext) -> SettingsClickOutcome {
         if !SettingsActionDecoder::is_draggable_control_key(node) {
             return SettingsClickOutcome::default();
@@ -463,7 +426,6 @@ impl LauncherSettingsHost {
         self.handle_click(node, ctx)
     }
 
-    /// 退出前刷新防抖保存队列并通知更新桥接完成待交接任务。
     pub fn on_exit(&mut self) {
         let _ = self.controller.flush();
         if let Some(ref bridge) = self.updater_bridge {
@@ -471,7 +433,6 @@ impl LauncherSettingsHost {
         }
     }
 
-    /// 立即刷新防抖保存队列至磁盘。
     pub fn flush(&mut self) {
         let _ = self.controller.flush();
     }
@@ -517,7 +478,6 @@ mod tests {
             host.resolve_close_action(),
             LauncherCloseAction::MinimizeToTray
         );
-        // 验证内置更新桥接已同步真实 Hub 版本号（不再显示空值或 "-"）。
         assert_eq!(
             host.controller.view_state().updates_runtime.current_version,
             LAUNCHER_VERSION

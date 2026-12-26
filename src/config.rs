@@ -1,4 +1,3 @@
-//! `launcher.toml` 声明式配置模型与加载校验（兼容单游戏 `[app]` 与多游戏 `[[games]]` 两种模式）。
 // lang-allow: 内置演示游戏缺省中文本地化名称与描述回退表
 
 use std::fs;
@@ -8,154 +7,105 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use unbound_updater_core::ReleaseChannel;
 
-/// 当前支持的 `launcher.toml` 协议版本。
 pub const LAUNCHER_CONFIG_SCHEMA_VERSION: u32 = 1;
 
-/// 默认静默快检超时时间（毫秒）。
 pub const DEFAULT_FAST_CHECK_TIMEOUT_MS: u64 = 3_000;
 
-/// 默认外部更新器文件名。
 pub const DEFAULT_UPDATER_HELPER: &str = "unbound-updater-helper.exe";
 
-/// 默认独立启动器后台轮询间隔（分钟）。
 pub const DEFAULT_POLL_INTERVAL_MINUTES: u64 = 15;
 
-/// 默认内置预配置演示游戏标识（Vampire Survivor Demo）。
 pub const DEFAULT_GAME_ID: &str = "dev.unbound.vampire-survivor";
 
-/// 默认内置预配置演示游戏名称。
 pub const DEFAULT_GAME_NAME: &str = "Vampire Survivor Demo";
 
-/// 默认内置预配置演示游戏仓库。
 pub const DEFAULT_GAME_GITHUB_REPO: &str = "unbound-ui/unbound-engine-demo-vampire-survivor";
 
-/// 默认内置 3D 立体箱庭解谜演示游戏标识（3D Diorama Puzzle Demo）。
 pub const DEFAULT_DIORAMA_GAME_ID: &str = "dev.unbound.diorama-demo";
 
-/// 默认内置 3D 立体箱庭解谜演示游戏名称。
 pub const DEFAULT_DIORAMA_GAME_NAME: &str = "3D Diorama Puzzle Demo";
 
-/// 默认内置 3D 立体箱庭解谜演示游戏仓库。
 pub const DEFAULT_DIORAMA_GAME_GITHUB_REPO: &str = "unbound-ui/unbound-engine-demo-diorama";
 
-/// 默认内置 Engine Hub 自更新仓库。
 pub const DEFAULT_LAUNCHER_GITHUB_REPO: &str = "unbound-ui/unbound-engine-hub";
 
-/// 配置加载与校验错误。
 #[derive(Debug, Error)]
 pub enum ConfigError {
-    /// 读取配置文件失败。
     #[error("failed to read launcher config `{path}`: {source}")]
     Io {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
-    /// TOML 语法或字段反序列化失败。
     #[error("failed to parse launcher config `{path}`: {source}")]
     Parse {
         path: PathBuf,
         #[source]
         source: Box<toml::de::Error>,
     },
-    /// 语义校验失败。
     #[error("invalid launcher config: {0}")]
     Invalid(String),
 }
 
-/// 顶层 `launcher.toml` 配置。
-///
-/// 支持两种声明风格：
-/// 1. 传统单游戏模式（`[app]` + `[game_update]`），保持对现有脚本与便携包的 100% 向后兼容；
-/// 2. 独立多游戏模式（`[[games]]`），默认将游戏隔离安装到 `%LOCALAPPDATA%\Unbound\Games\<id>`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LauncherConfig {
-    /// 协议版本号（固定为 `1`）。
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
-    /// 被启动目标应用配置（单游戏兼容模式）。
     #[serde(default)]
     pub app: AppSection,
-    /// 游戏主程序更新轨道配置（单游戏兼容模式）。
     #[serde(default)]
     pub game_update: GameUpdateSection,
-    /// 多游戏目录声明列表（独立完整启动器模式；非空时优先生效）。
     #[serde(default)]
     pub games: Vec<GameEntryConfig>,
-    /// 启动器自身更新轨道配置。
     #[serde(default)]
     pub launcher_update: LauncherUpdateSection,
-    /// 启动器外观与后台轮询配置。
     #[serde(default)]
     pub ui: UiSection,
-    /// Remote dynamic demo catalog configuration (`[catalog]`).
     #[serde(default)]
     pub catalog: CatalogSection,
-    /// Whether `games` came from explicit `[[games]]` declarations in `launcher.toml`.
     #[serde(skip)]
     pub(crate) explicit_local_games: bool,
-    /// Whether this config was loaded from an on-disk `launcher.toml`.
     #[serde(skip)]
     pub(crate) loaded_from_file: bool,
 }
 
-/// `[[games]]` 单个游戏条目声明。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GameEntryConfig {
-    /// 稳定应用标识（如 `dev.unbound.survivor-demo`）。
     pub id: String,
-    /// 面向用户的展示名称（如 `Unbound Survivor`）。
     pub name: String,
-    /// 可选中文展示名称（用于跟随语言切换）。
     #[serde(default)]
     pub name_zh: Option<String>,
-    /// 游戏简介文案（可选）。
     #[serde(default)]
     pub description: String,
-    /// 可选中文简介文案（用于跟随语言切换）。
     #[serde(default)]
     pub description_zh: Option<String>,
-    /// 相对于游戏安装目录的目标可执行文件路径（如 `survivor-demo.exe`）。
     pub executable: String,
-    /// 相对于游戏安装目录的工作目录（缺省为目标可执行文件所在父目录）。
     #[serde(default)]
     pub working_dir: Option<String>,
-    /// 可选显式安装目录（未设置时默认落位到 `%LOCALAPPDATA%\Unbound\Games\<id>`）。
     #[serde(default)]
     pub install_dir: Option<String>,
-    /// 缺失回执时的兜底当前版本（默认 `0.0.0`）。
     #[serde(default = "default_fallback_version")]
     pub fallback_version: String,
-    /// 透传给目标应用的固定命令行参数（可选）。
     #[serde(default)]
     pub args: Vec<String>,
-    /// 游戏更新轨道配置。
     #[serde(default)]
     pub update: GameUpdateSection,
 }
 
-/// `[app]` 区块：描述单游戏兼容模式的目标可执行文件与目录布局。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSection {
-    /// 稳定应用标识（如 `dev.unbound.survivor-demo`，用于隔离本地更新缓存目录）。
     #[serde(default = "default_game_id")]
     pub id: String,
-    /// 面向用户的展示名称（如 `Unbound Survivor`）。
     #[serde(default = "default_game_name")]
     pub name: String,
-    /// 相对于安装根目录的目标可执行文件路径（如 `game/survivor-demo.exe`）。
     #[serde(default = "default_legacy_executable")]
     pub executable: String,
-    /// 相对于安装根目录的工作目录（缺省为目标可执行文件所在父目录）。
     #[serde(default)]
     pub working_dir: Option<String>,
-    /// 相对于安装根目录的游戏文件子目录（缺省为 `game`）。
     #[serde(default = "default_game_dir")]
     pub game_dir: String,
-    /// 便携模式下缺失回执时的兜底当前版本。
     #[serde(default = "default_fallback_version")]
     pub fallback_version: String,
-    /// 透传给目标应用的固定命令行参数（可选）。
     #[serde(default)]
     pub args: Vec<String>,
 }
@@ -174,34 +124,24 @@ impl Default for AppSection {
     }
 }
 
-/// `[game_update]` 区块：游戏主程序更新源与启动策略。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GameUpdateSection {
-    /// 是否启用自动更新检查（默认 `true`）。
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// GitHub 仓库标识（`owner/repo`）。
     #[serde(default)]
     pub github_repo: Option<String>,
-    /// 发布通道（`stable` / `preview`，默认 `stable`）。
     #[serde(default = "default_channel")]
     pub channel: String,
-    /// 平台标识（如 `windows-x64`）。
     #[serde(default = "default_game_platform")]
     pub target_platform: String,
-    /// 可选显式清单 URL（用于自定义镜像或本地 E2E 测试）。
     #[serde(default)]
     pub manifest_url_override: Option<String>,
-    /// 可选资产基址 URL（与 `manifest_url_override` 配合用于本地/静态服务器）。
     #[serde(default)]
     pub asset_base_url: Option<String>,
-    /// 可选 Ed25519 公钥（64 字符十六进制）。
     #[serde(default)]
     pub ed25519_public_key_hex: Option<String>,
-    /// 启动时静默快检超时时间（毫秒，默认 `3000`）。
     #[serde(default = "default_fast_check_timeout_ms")]
     pub fast_check_timeout_ms: u64,
-    /// 当已是最新版、断网或快检超时时是否直接拉起游戏（单游戏薄模式兼容，默认 `true`）。
     #[serde(default = "default_true")]
     pub auto_launch_when_up_to_date: bool,
 }
@@ -222,31 +162,22 @@ impl Default for GameUpdateSection {
     }
 }
 
-/// `[launcher_update]` 区块：启动器自身更新源（低频独立轨道）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LauncherUpdateSection {
-    /// 是否启用启动器自身更新轨道（默认 `false`；独立默认配置下开启）。
     #[serde(default)]
     pub enabled: bool,
-    /// GitHub 仓库标识（如 `unbound-ui/unbound-installer`）。
     #[serde(default)]
     pub github_repo: Option<String>,
-    /// 发布通道（`stable` / `preview`，默认 `stable`）。
     #[serde(default = "default_channel")]
     pub channel: String,
-    /// 平台标识（默认 `launcher-windows-x64`）。
     #[serde(default = "default_launcher_platform")]
     pub target_platform: String,
-    /// 可选显式清单 URL。
     #[serde(default)]
     pub manifest_url_override: Option<String>,
-    /// 可选资产基址 URL。
     #[serde(default)]
     pub asset_base_url: Option<String>,
-    /// 可选 Ed25519 公钥（64 字符十六进制）。
     #[serde(default)]
     pub ed25519_public_key_hex: Option<String>,
-    /// 相对于安装根目录的外部更新器文件名（默认 `unbound-updater-helper.exe`）。
     #[serde(default = "default_updater_helper")]
     pub updater_helper: String,
 }
@@ -266,16 +197,12 @@ impl Default for LauncherUpdateSection {
     }
 }
 
-/// `[ui]` 区块：窗口外观偏好与后台轮询设置。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UiSection {
-    /// 主题模式：`system` / `light` / `dark`。
     #[serde(default = "default_theme")]
     pub theme: String,
-    /// 可选品牌强调色（`#RRGGBB`）。
     #[serde(default)]
     pub accent_color: Option<String>,
-    /// 后台更新轮询间隔（分钟，默认 15；设为 0 关闭定时轮询）。
     #[serde(default = "default_poll_interval_minutes")]
     pub poll_interval_minutes: u64,
 }
@@ -290,16 +217,12 @@ impl Default for UiSection {
     }
 }
 
-/// `[catalog]` section: remote dynamic demo catalog source settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogSection {
-    /// Whether remote catalog refresh is enabled (default `true`).
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// Remote static `demos.json` URL (HTTPS by default).
     #[serde(default = "default_catalog_url")]
     pub url: String,
-    /// HTTP timeout in milliseconds (default `4000`).
     #[serde(default = "default_catalog_timeout_ms")]
     pub timeout_ms: u64,
 }
@@ -314,37 +237,23 @@ impl Default for CatalogSection {
     }
 }
 
-/// 规范化后的单个游戏运行时配置（统一抹平 `[app]` 与 `[[games]]` 差异）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedGameConfig {
-    /// 稳定应用标识。
     pub id: String,
-    /// 面向用户的展示名称。
     pub name: String,
-    /// 可选中文展示名称。
     pub name_zh: Option<String>,
-    /// 简介文案。
     pub description: String,
-    /// 可选中文简介文案。
     pub description_zh: Option<String>,
-    /// 游戏文件根目录（绝对路径，独立隔离于启动器本体目录）。
     pub game_dir: PathBuf,
-    /// 目标可执行文件绝对路径。
     pub executable: PathBuf,
-    /// 目标工作目录绝对路径。
     pub working_dir: PathBuf,
-    /// 缺失回执时的兜底版本号。
     pub fallback_version: String,
-    /// 透传给游戏的命令行参数。
     pub args: Vec<String>,
-    /// 更新源配置。
     pub update: GameUpdateSection,
-    /// 是否为传统单游戏同目录布局（决定是否同步根目录 `.unbound-installer-receipt.json`）。
     pub legacy_layout: bool,
 }
 
 impl ResolvedGameConfig {
-    /// 返回适配当前界面语言的展示名称（优先配置内 `name_zh`，缺省时按内置 Demo ID 回退）。
     #[must_use]
     pub fn display_name(&self, zh: bool) -> &str {
         if zh {
@@ -361,7 +270,6 @@ impl ResolvedGameConfig {
         &self.name
     }
 
-    /// 返回适配当前界面语言的简介文案（优先配置内 `description_zh`，缺省时按内置 Demo ID 回退）。
     #[must_use]
     pub fn display_description(&self, zh: bool) -> &str {
         if zh {
@@ -378,7 +286,6 @@ impl ResolvedGameConfig {
         &self.description
     }
 
-    /// 判断该游戏是否配置了可用的远端更新源。
     #[must_use]
     pub fn has_update_source(&self) -> bool {
         self.update.enabled
@@ -395,7 +302,6 @@ impl ResolvedGameConfig {
     }
 }
 
-/// 内置已知演示游戏的中文名称与描述回退表（兼容旧版远端目录或本地缓存缺失中文字段的场景）。
 fn builtin_zh_copy_for_id(id: &str) -> Option<(&'static str, &'static str)> {
     match id.trim() {
         DEFAULT_GAME_ID => Some((
@@ -478,7 +384,6 @@ const fn default_catalog_timeout_ms() -> u64 {
     crate::catalog::DEFAULT_CATALOG_TIMEOUT_MS
 }
 
-/// 将任意应用 ID 规整为跨平台安全目录名。
 #[must_use]
 pub fn sanitize_app_id(raw: &str) -> String {
     raw.chars()
@@ -492,7 +397,6 @@ pub fn sanitize_app_id(raw: &str) -> String {
         .collect()
 }
 
-/// 返回独立启动器的默认用户数据目录（存放 `settings.json` 等用户配置）。
 #[must_use]
 pub fn default_launcher_data_dir() -> PathBuf {
     if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA")
@@ -517,7 +421,6 @@ pub fn default_launcher_data_dir() -> PathBuf {
     std::env::temp_dir().join("unbound-engine-hub")
 }
 
-/// 返回 Engine Hub 的默认演示游戏隔离安装根目录（`%LOCALAPPDATA%\Unbound\EngineHub\Demos`）。
 #[must_use]
 pub fn default_games_root_dir() -> PathBuf {
     if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA")
@@ -549,7 +452,6 @@ pub fn default_games_root_dir() -> PathBuf {
     std::env::temp_dir().join("unbound-engine-hub-demos")
 }
 
-/// 校验相对路径安全，禁止绝对路径或 `..` 目录穿越。
 fn validate_safe_relative(field: &str, value: &str) -> Result<(), ConfigError> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
@@ -574,7 +476,6 @@ fn validate_safe_relative(field: &str, value: &str) -> Result<(), ConfigError> {
     Ok(())
 }
 
-/// 解析发布通道字符串。
 #[must_use]
 pub fn parse_release_channel(raw: &str) -> ReleaseChannel {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -584,20 +485,16 @@ pub fn parse_release_channel(raw: &str) -> ReleaseChannel {
 }
 
 impl LauncherConfig {
-    /// Returns whether `games` were explicitly declared in a local `launcher.toml`.
     #[must_use]
     pub const fn has_explicit_local_games(&self) -> bool {
         self.explicit_local_games
     }
 
-    /// Returns whether this config represents a legacy single-game `[app]` `launcher.toml`.
     #[must_use]
     pub fn is_legacy_single_app(&self) -> bool {
         self.loaded_from_file && self.games.is_empty()
     }
 
-    /// Builds the zero-config standalone Hub configuration from the bundled `catalog/demos.json`
-    /// single source of truth.
     #[must_use]
     pub fn default_standalone() -> Self {
         Self {
@@ -622,7 +519,6 @@ impl LauncherConfig {
         }
     }
 
-    /// 从磁盘文件加载并校验 `launcher.toml`。
     pub fn from_file(path: &Path) -> Result<Self, ConfigError> {
         let raw = fs::read_to_string(path).map_err(|source| ConfigError::Io {
             path: path.to_path_buf(),
@@ -638,7 +534,6 @@ impl LauncherConfig {
         Ok(cfg)
     }
 
-    /// 若配置文件存在则加载校验，不存在时回落到内置默认独立启动器配置。
     pub fn from_file_or_default(path: &Path) -> Result<Self, ConfigError> {
         if path.exists() {
             Self::from_file(path)
@@ -647,7 +542,6 @@ impl LauncherConfig {
         }
     }
 
-    /// 执行配置语义校验。
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.schema_version != LAUNCHER_CONFIG_SCHEMA_VERSION {
             return Err(ConfigError::Invalid(format!(
@@ -702,8 +596,6 @@ impl LauncherConfig {
         Ok(())
     }
 
-    /// Resolves a single [`GameEntryConfig`] into a [`ResolvedGameConfig`] with an isolated
-    /// install directory (`%LOCALAPPDATA%\Unbound\EngineHub\Demos\<sanitized_id>` by default).
     #[must_use]
     pub fn resolve_game_entry(
         &self,
@@ -765,7 +657,6 @@ impl LauncherConfig {
         }
     }
 
-    /// 将配置展开为统一的游戏列表（优先 `[[games]]`，否则回退单游戏 `[app]`）。
     #[must_use]
     pub fn resolve_games(&self, launcher_dir: &Path) -> Vec<ResolvedGameConfig> {
         if !self.games.is_empty() {
@@ -792,7 +683,6 @@ impl LauncherConfig {
         }]
     }
 
-    /// 返回首个主游戏配置（供 CLI 单游戏命令与兼容模式使用）。
     #[must_use]
     pub fn primary_game(&self, launcher_dir: &Path) -> ResolvedGameConfig {
         self.resolve_games(launcher_dir)
@@ -805,13 +695,11 @@ impl LauncherConfig {
             })
     }
 
-    /// 计算单游戏兼容模式下目标可执行文件绝对路径。
     #[must_use]
     pub fn resolve_executable(&self, install_dir: &Path) -> PathBuf {
         install_dir.join(&self.app.executable)
     }
 
-    /// 计算单游戏兼容模式下目标工作目录绝对路径。
     #[must_use]
     pub fn resolve_working_dir(&self, install_dir: &Path) -> PathBuf {
         if let Some(ref wd) = self.app.working_dir
@@ -825,7 +713,6 @@ impl LauncherConfig {
             .unwrap_or_else(|| install_dir.to_path_buf())
     }
 
-    /// 计算单游戏兼容模式下游戏安装子目录绝对路径。
     #[must_use]
     pub fn resolve_game_dir(&self, install_dir: &Path) -> PathBuf {
         install_dir.join(&self.app.game_dir)

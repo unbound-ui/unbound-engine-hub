@@ -1,4 +1,3 @@
-//! 独立完整游戏启动器 GUI（基于 `unbound-ui`：Mica 无边框窗口 + 侧边栏导航 + 框架内置设置 + 系统托盘与后台轮询）。
 // lang-allow: 界面包含中英双语本地化文案以与 unbound-ui 内置设置页语言保持实时同步
 
 use std::collections::{HashMap, VecDeque};
@@ -94,18 +93,12 @@ mod keys {
     pub const EMPTY_STATE_TEXT: u64 = 99;
 }
 
-/// 独立启动器主窗口运行选项。
 #[derive(Debug, Clone)]
 pub struct LauncherWindowOptions {
-    /// 启动器所在目录（用于定位 `unbound-updater-helper.exe` 与配置）。
     pub launcher_dir: PathBuf,
-    /// 当前启动器可执行文件路径（用于自更新重拉起）。
     pub current_exe: PathBuf,
-    /// 解析后的启动器配置。
     pub config: LauncherConfig,
-    /// 是否离线模式（跳过远端更新检查）。
     pub offline: bool,
-    /// 是否启动后直接最小化驻留托盘。
     pub start_minimized: bool,
 }
 
@@ -517,7 +510,6 @@ impl StandaloneLauncherApp {
             NavigationViewItemHeader::new(library_header),
         )];
 
-        // 遵循 visual-restraint-and-badges 规范：侧边栏游戏条目不挂长词 info_badge，避免与名称重叠。
         for (idx, game) in state.games.iter().enumerate() {
             let item =
                 NavigationViewItem::new(NAV_GAME_BASE + idx as u64, game.config.display_name(zh))
@@ -538,7 +530,6 @@ impl StandaloneLauncherApp {
         desc.pane_display_mode = NavigationViewPaneDisplayMode::Left;
         desc.open_pane_length = NAV_PANE_WIDTH;
         desc.is_pane_open = true;
-        // 关闭左上角汉堡折叠按钮，避免与自定义标题栏左上角应用标题发生视觉重叠。
         desc.is_pane_toggle_button_visible = false;
         desc.is_back_button_visible = NavigationViewBackButtonVisible::Collapsed;
         desc.is_title_bar_auto_padding_enabled = false;
@@ -1330,7 +1321,6 @@ fn render_game_detail_page(
             },
         );
 
-        // 主操作行：单一强调色主 CTA 锁定最小宽度（加载态零布局漂移）+ 同级次要动作。
         v.row_center(keys::ACTION_ROW, 10.0, |av| {
             let primary_label = if is_running {
                 if zh { "运行中…" } else { "Running..." }
@@ -1575,7 +1565,6 @@ impl Application for StandaloneLauncherApp {
             })
             .to_owned();
 
-        // 挂载托管系统托盘并绑定事件唤醒器。
         let tray_sender = ctx.event_sender();
         let tray_waker: Option<Arc<dyn Fn() + Send + Sync>> = tray_sender.map(|tx| {
             Arc::new(move || {
@@ -1587,7 +1576,6 @@ impl Application for StandaloneLauncherApp {
             self.tray = Some(tray);
         }
 
-        // 启动轻量 1s 心跳与后台定时轮询触发线程。
         if let Some(tick_tx) = ctx.event_sender() {
             let shutdown = Arc::clone(&self.shutdown_flag);
             std::thread::spawn(move || {
@@ -1634,7 +1622,6 @@ impl Application for StandaloneLauncherApp {
     ) -> EventOutcome {
         let mut dirty = false;
 
-        // 同步侧边栏 NavigationView 的选中项变化（含底部 Updates 与 Settings 条目）。
         let nav_selected = ctx
             .state_store()
             .get::<NavigationViewState>(keys::NAV_VIEW)
@@ -1800,7 +1787,6 @@ impl Application for StandaloneLauncherApp {
             .height(Dim::percent(100.0));
 
         view.container(keys::ROOT_COLUMN, root_desc, |root| {
-            // 1. 顶部无边框自定义标题栏（常规文档流占位，确保与下方导航轨零重叠且拖拽/控制按钮正常命中）。
             let title_bar = TitleBarDesc::new("Unbound Engine Hub")
                 .subtitle(format!("v{LAUNCHER_VERSION}"))
                 .height(TITLE_BAR_HEIGHT)
@@ -1812,7 +1798,6 @@ impl Application for StandaloneLauncherApp {
                 .backdrop_mode(TitleBarBackdropMode::Transparent);
             root.title_bar_with(title_bar);
 
-            // 2. 主体双栏弹性区：左侧固定宽度 NavigationView + 右侧独立弹性内容区（严禁重叠遮挡命中）。
             let mut body_desc = RawNodeDesc::container().row().width(Dim::percent(100.0));
             body_desc.flex_grow = 1.0;
             body_desc.min_width = Dim::px(0.0);
@@ -1854,7 +1839,6 @@ impl Application for StandaloneLauncherApp {
     }
 }
 
-/// 启动独立完整游戏启动器 GUI 主窗口。
 pub fn run_launcher_window(
     options: LauncherWindowOptions,
 ) -> Result<(), crate::runner::LauncherError> {
@@ -1910,7 +1894,6 @@ mod tests {
             HostProfile::DesktopApp.capabilities(),
         );
         let _ = rt.frame(0.0);
-        // 清空首帧可能产生的初始化窗口命令（如背景材质同步）。
         let _ = rt.drain_window_commands();
         (dir, rt)
     }
@@ -1955,7 +1938,6 @@ mod tests {
             content_rect.origin.y
         );
 
-        // 点击标题栏空白区域应发出系统拖拽命令 WindowCommand::StartDrag。
         let drag_pos = Vec2::new(400.0, TITLE_BAR_HEIGHT * 0.5);
         let _ = rt.pointer_move(drag_pos);
         let _ = rt.pointer_down(drag_pos, PointerButton::Left);
@@ -1974,7 +1956,6 @@ mod tests {
             .widget_rect(keys::NAV_VIEW)
             .expect("NAV_VIEW must be laid out");
 
-        // 点击外侧导航栏底部「设置」页脚项。
         let settings_footer_pos = Vec2::new(nav_rect.origin.x + 80.0, nav_rect.max().y - 24.0);
         click_point(&mut rt, settings_footer_pos);
         assert_eq!(
@@ -1991,13 +1972,11 @@ mod tests {
             "settings host rect {host_rect:?} must sit beside NAV_VIEW without overlap"
         );
 
-        // 验证初始激活模块为 General。
         assert_eq!(
             rt.app().settings.controller.view_state().active_module,
             SettingsModuleId::Custom(STANDARD_GENERAL_MODULE_ID.to_owned())
         );
 
-        // 点击设置侧边栏第 2 个模块（语言与区域），确认点击命中且状态切换。
         let second_module_rect = rt
             .widget_rect(encode_action_key(0x0001, 1))
             .expect("second settings sidebar item must render");
@@ -2008,7 +1987,6 @@ mod tests {
             "clicking second Settings sidebar item must switch active module"
         );
 
-        // 再点击回第 1 个模块（常规与外观）。
         let first_module_rect = rt
             .widget_rect(encode_action_key(0x0001, 0))
             .expect("first settings sidebar item must render");
@@ -2019,7 +1997,6 @@ mod tests {
             "clicking first Settings sidebar item must switch back to General"
         );
 
-        // 验证设置页内搜索框位于有效区域且可点击。
         let search_rect = rt
             .widget_rect(SETTINGS_SEARCH_INPUT_KEY)
             .expect("SETTINGS_SEARCH_INPUT_KEY must render inside Settings");
@@ -2053,7 +2030,6 @@ mod tests {
             "BTN_SECONDARY {secondary_rect:?} must sit to the right of BTN_PRIMARY {primary_rect:?}"
         );
 
-        // 点击侧边栏内置「设置」入口，验证设置页内置「更新」已同步真实 Hub 版本号。
         let settings_footer_pos = Vec2::new(nav_rect.origin.x + 80.0, nav_rect.max().y - 24.0);
         click_point(&mut rt, settings_footer_pos);
         assert_eq!(rt.state().selected_nav_id, NAVIGATION_VIEW_SETTINGS_ID);
@@ -2076,7 +2052,6 @@ mod tests {
         assert_eq!(rt.state().selected_nav_id, NAV_GAME_BASE);
         assert_eq!(rt.state().selected_game_index(), Some(0));
 
-        // 验证中英文名称与简介回退逻辑正常生效。
         assert_eq!(
             rt.state().games[0].config.display_name(false),
             "Vampire Survivor Demo"
@@ -2094,7 +2069,6 @@ mod tests {
             "3D 立体箱庭解谜演示"
         );
 
-        // 校验 2 个内置 Demo 各自拥有独立隔离安装目录，互不重叠。
         let unique_dirs: std::collections::HashSet<PathBuf> = rt
             .state()
             .games
@@ -2107,7 +2081,6 @@ mod tests {
             .widget_rect(keys::NAV_VIEW)
             .expect("NAV_VIEW must be laid out");
 
-        // 依次点击左侧导航栏中的 2 个 Demo 条目（顶部为 Header，下方依次为第 0/1 项）并验证切换生效。
         let nav_item_positions = [
             Vec2::new(nav_rect.origin.x + 80.0, nav_rect.origin.y + 52.0),
             Vec2::new(nav_rect.origin.x + 80.0, nav_rect.origin.y + 92.0),
@@ -2130,7 +2103,6 @@ mod tests {
     fn dynamic_remote_catalog_update_renders_new_demo_in_sidebar_with_i18n() {
         let (_dir, mut rt) = build_test_runtime();
 
-        // Start with 2 bundled demos and select the 2nd demo (diorama-demo).
         assert_eq!(rt.state().games.len(), 2);
         let nav_rect = rt
             .widget_rect(keys::NAV_VIEW)
@@ -2142,7 +2114,6 @@ mod tests {
         assert_eq!(rt.state().selected_game_index(), Some(1));
         let selected_id_before = rt.state().games[1].config.id.clone();
 
-        // Simulate receiving a refreshed remote catalog with a newly published 3rd demo.
         let mut updated_catalog = crate::catalog::bundled_catalog();
         updated_catalog
             .games
@@ -2180,7 +2151,6 @@ mod tests {
         });
         let _ = rt.frame(0.016);
 
-        // 3rd demo is dynamically merged with its own isolated install dir, while selection stays stable.
         assert_eq!(rt.state().games.len(), 3);
         assert_eq!(rt.state().games[2].config.id, "dev.unbound.racing-demo");
         assert_eq!(
@@ -2206,7 +2176,6 @@ mod tests {
             selected_id_before
         );
 
-        // Clicking the 3rd demo in the sidebar switches to it and renders its detail page.
         click_point(
             &mut rt,
             Vec2::new(nav_rect.origin.x + 80.0, nav_rect.origin.y + 132.0),
