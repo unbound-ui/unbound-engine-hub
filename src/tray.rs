@@ -1,5 +1,3 @@
-// lang-allow: 系统托盘右键菜单与气泡通知支持中英双语本地化
-
 use std::collections::HashMap;
 use std::sync::Arc;
 

@@ -1,5 +1,3 @@
-// lang-allow: 界面包含中英双语本地化文案以与 unbound-ui 内置设置页语言保持实时同步
-
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::process::Child;

@@ -1,5 +1,3 @@
-// lang-allow: 内置演示游戏缺省中文本地化名称与描述回退表
-
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
