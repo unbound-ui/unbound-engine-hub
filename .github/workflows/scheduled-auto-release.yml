@@ -29,7 +29,7 @@ on:
         description: "本次运行结束后是否自链式调度下一次固定周期检查"
         required: false
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read
@@ -53,7 +53,7 @@ jobs:
       force: ${{ inputs.force || false }}
       dry_run: ${{ inputs.dry_run || false }}
       delay_seconds: ${{ inputs.delay_seconds || '0' }}
-      chain: ${{ inputs.chain == true || (github.event_name != 'workflow_dispatch' && github.event_name != 'repository_dispatch') }}
+      chain: ${{ inputs.chain == true }}
       interval_seconds: ${{ vars.AUTO_RELEASE_INTERVAL_SECONDS || '1800' }}
       paused: ${{ vars.AUTO_RELEASE_PAUSED == 'true' }}
       ci_full_green_sha: ${{ vars.CI_FULL_GREEN_SHA || '' }}
