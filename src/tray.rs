@@ -1,4 +1,3 @@
-//! 独立启动器托管系统托盘集成：多 DPI 图标生成、动态右键菜单与按版本去重的更新气泡通知。
 // lang-allow: 系统托盘右键菜单与气泡通知支持中英双语本地化
 
 use std::collections::HashMap;
@@ -13,29 +12,20 @@ use unbound_theme::ThemeKind;
 
 use crate::runner::format_bytes;
 
-/// 托盘菜单命令：显示或隐藏主窗口。
 pub const TRAY_MENU_SHOW_HIDE: TrayMenuId = TrayMenuId::new(1001);
-/// 托盘菜单命令：快速启动或更新当前主游戏。
 pub const TRAY_MENU_PLAY_PRIMARY: TrayMenuId = TrayMenuId::new(1002);
-/// 托盘菜单命令：立即检查游戏与启动器更新。
 pub const TRAY_MENU_CHECK_UPDATES: TrayMenuId = TrayMenuId::new(1003);
-/// 托盘菜单命令：打开启动器设置页。
 pub const TRAY_MENU_SETTINGS: TrayMenuId = TrayMenuId::new(1004);
-/// 托盘菜单命令：彻底退出启动器。
 pub const TRAY_MENU_QUIT: TrayMenuId = TrayMenuId::new(1099);
 
-/// 启动器托盘宿主封装。
 pub struct LauncherTray {
     host: ManagedTrayHost,
     tray_id: Option<TrayId>,
-    /// 已通知过的版本号去重映射（`game_id -> version`）。
     notified_versions: HashMap<String, String>,
-    /// 游戏运行期间暂存的延迟通知队列（游戏退出后补发）。
     deferred_notifications: Vec<(String, String, String, u64)>,
 }
 
 impl LauncherTray {
-    /// 创建并挂载托管系统托盘实例（挂载失败时静默降级为无托盘模式，不阻塞窗口启动）。
     #[must_use]
     pub fn mount_default(
         theme: ThemeKind,
@@ -66,23 +56,19 @@ impl LauncherTray {
         }
     }
 
-    /// 托盘是否已成功挂载。
     #[must_use]
     pub const fn is_mounted(&self) -> bool {
         self.tray_id.is_some()
     }
 
-    /// 同步托盘主题。
     pub fn sync_theme(&self, theme: ThemeKind) {
         self.host.sync_theme(theme);
     }
 
-    /// 上报主线程活跃心跳。
     pub fn report_heartbeat(&self) {
         self.host.report_heartbeats();
     }
 
-    /// 更新托盘图标状态（有新版本可用时显示提醒圆点）。
     pub fn set_attention(&self, has_update: bool, tooltip: &str) {
         if let Some(id) = self.tray_id {
             let status = if has_update {
@@ -99,7 +85,6 @@ impl LauncherTray {
         }
     }
 
-    /// 刷新托盘右键菜单。
     pub fn refresh_menu(
         &self,
         window_hidden: bool,
@@ -113,13 +98,11 @@ impl LauncherTray {
         }
     }
 
-    /// 排空托盘事件队列。
     #[must_use]
     pub fn drain_events(&self) -> Vec<TrayEvent> {
         self.host.drain_events()
     }
 
-    /// 发出按版本去重的游戏更新通知；若当前游戏正在运行则推迟至游戏退出后发送。
     pub fn notify_game_update(
         &mut self,
         game_id: &str,
@@ -174,7 +157,6 @@ impl LauncherTray {
         }
     }
 
-    /// 游戏退出后补发暂存的更新通知。
     pub fn flush_deferred_notifications(&mut self, zh: bool) {
         let pending = std::mem::take(&mut self.deferred_notifications);
         for (game_id, game_name, version, bytes) in pending {
@@ -183,7 +165,6 @@ impl LauncherTray {
     }
 }
 
-/// 构建启动器托盘右键菜单模型。
 #[must_use]
 pub fn build_launcher_tray_menu(
     window_hidden: bool,
@@ -239,7 +220,6 @@ pub fn build_launcher_tray_menu(
     ])
 }
 
-/// 纯代码生成 16x16 与 32x32 多 DPI 圆角徽章 RGBA8 图标帧。
 #[must_use]
 pub fn build_launcher_tray_icon_frames(status: TrayStatus) -> Vec<TrayRgbaFrame> {
     vec![

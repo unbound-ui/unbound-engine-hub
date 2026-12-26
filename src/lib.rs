@@ -1,11 +1,3 @@
-//! `unbound-engine-hub` —— 基于 `unbound-ui` 的独立完整游戏启动器与双轨增量更新引擎。
-//!
-//! 职责边界：
-//! - 启动器自身拥有独立的 Windows 安装包与自更新轨道（`unbound-updater-helper.exe`），不包含任何游戏文件；
-//! - 游戏由启动器在线下载并隔离安装到 `%LOCALAPPDATA%\Unbound\Games\<app_id>`，支持增量更新、校验修复、卸载与启动；
-//! - 集成 `unbound-ui` 标准侧边栏导航（`NavigationViewDesc`）、框架内置设置系统（`SettingsSystemBuilder`）与系统托盘后台定时轮询通知；
-//! - 同时保留 `--check-only`、`--apply-headless`、`--no-launch`、`--offline`、`--config` 等 CLI 能力供自动化 E2E 与脚本使用。
-
 pub mod catalog;
 pub mod config;
 pub mod runner;
@@ -27,7 +19,6 @@ use runner::{
     launch_game, summarize_progress,
 };
 
-/// CLI 启动参数。
 #[derive(Debug, Default)]
 pub struct CliArgs {
     pub show_version: bool,
@@ -40,7 +31,6 @@ pub struct CliArgs {
 }
 
 impl CliArgs {
-    /// 解析命令行参数。
     pub fn parse_from_env() -> Result<Self, String> {
         let mut args = std::env::args().skip(1);
         let mut out = Self::default();
@@ -65,7 +55,6 @@ impl CliArgs {
     }
 }
 
-/// 启动器统一执行入口。
 pub fn run_from_env() -> ExitCode {
     let cli = match CliArgs::parse_from_env() {
         Ok(cli) => cli,
@@ -118,7 +107,6 @@ pub fn run_from_env() -> ExitCode {
         }
     };
 
-    // 无头检查 / 无头安装更新 / 不拉起模式走纯 CLI 路径（供 E2E 与自动化脚本调用）。
     if cli.check_only || cli.apply_headless || cli.no_launch {
         return run_headless_cli(&cli, &install_dir, &current_exe, &config);
     }

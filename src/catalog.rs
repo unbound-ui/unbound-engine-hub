@@ -1,6 +1,3 @@
-//! Zero-compile dynamic remote demo catalog with conditional HTTP caching,
-//! strict security validation, and multi-layer offline fallback.
-
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -17,133 +14,88 @@ use crate::config::{
     LauncherConfig, ResolvedGameConfig, default_launcher_data_dir,
 };
 
-/// Supported `catalog/demos.json` schema version.
 pub const CATALOG_SCHEMA_VERSION: u32 = 1;
 
-/// Supported `catalog-cache.json` wrapper schema version.
 pub const CATALOG_CACHE_SCHEMA_VERSION: u32 = 1;
 
-/// Default remote catalog URL pointing to the static manifest on `main`.
 pub const DEFAULT_CATALOG_URL: &str =
     "https://raw.githubusercontent.com/unbound-ui/unbound-engine-hub/main/catalog/demos.json";
 
-/// Default HTTP timeout for remote catalog fetches (milliseconds).
 pub const DEFAULT_CATALOG_TIMEOUT_MS: u64 = 4_000;
 
-/// Persistent cache filename stored alongside `settings.json`.
 pub const CATALOG_CACHE_FILENAME: &str = "catalog-cache.json";
 
-/// Maximum accepted remote catalog payload size (2 MiB).
 pub const MAX_CATALOG_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
 
-/// Environment variable overriding `[catalog].enabled`.
 pub const ENV_CATALOG_ENABLED: &str = "UNBOUND_HUB_CATALOG_ENABLED";
 
-/// Environment variable overriding `[catalog].url`.
 pub const ENV_CATALOG_URL: &str = "UNBOUND_HUB_CATALOG_URL";
 
-/// Environment variable overriding `[catalog].timeout_ms`.
 pub const ENV_CATALOG_TIMEOUT_MS: &str = "UNBOUND_HUB_CATALOG_TIMEOUT_MS";
 
-/// Environment variable overriding the local `catalog-cache.json` path.
 pub const ENV_CATALOG_CACHE_PATH: &str = "UNBOUND_HUB_CATALOG_CACHE_PATH";
 
-/// Compile-time bundled single source of truth (`catalog/demos.json`).
 pub const BUNDLED_DEMOS_JSON: &str = include_str!("../catalog/demos.json");
 
-/// Errors produced while validating, caching, or fetching a demo catalog.
 #[derive(Debug, Error)]
 pub enum CatalogError {
-    /// Remote catalog URL violated security policy or failed to parse.
     #[error("invalid catalog URL: {0}")]
     InvalidUrl(String),
-    /// Catalog JSON failed deserialization.
     #[error("failed to parse catalog JSON: {0}")]
     Parse(String),
-    /// Catalog content failed schema or security validation.
     #[error("invalid catalog content: {0}")]
     Validation(String),
-    /// HTTP transport or status error.
     #[error("catalog HTTP request failed: {0}")]
     Http(String),
-    /// Filesystem I/O error.
     #[error("catalog cache I/O failed: {0}")]
     Io(#[from] std::io::Error),
 }
 
-/// Static JSON manifest schema v1 (`catalog/demos.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DemoCatalog {
-    /// Manifest schema version (must equal [`CATALOG_SCHEMA_VERSION`]).
     pub schema_version: u32,
-    /// RFC3339 timestamp of the last catalog update.
     #[serde(default)]
     pub updated_at: String,
-    /// Ordered list of published demo entries.
     pub games: Vec<CatalogGameEntry>,
 }
 
-/// Single demo entry inside `catalog/demos.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogGameEntry {
-    /// Stable application identifier (e.g. `dev.unbound.vampire-survivor`).
     pub id: String,
-    /// User-facing display name.
     pub name: String,
-    /// Optional Simplified Chinese display name.
     #[serde(default)]
     pub name_zh: Option<String>,
-    /// Optional description shown on the detail page.
     #[serde(default)]
     pub description: String,
-    /// Optional Simplified Chinese description shown on the detail page.
     #[serde(default)]
     pub description_zh: Option<String>,
-    /// Relative executable path inside the isolated demo install directory.
     pub executable: String,
-    /// Optional relative working directory inside the isolated demo install directory.
     #[serde(default)]
     pub working_dir: Option<String>,
-    /// GitHub repository in strict `owner/repo` format.
     pub github_repo: String,
-    /// Release channel (`stable` / `preview`, default `stable`).
     #[serde(default = "default_channel")]
     pub channel: String,
-    /// Target platform identifier (default `windows-x64`).
     #[serde(default = "default_target_platform")]
     pub target_platform: String,
-    /// Whether to auto-launch when up to date (default `false` for Hub catalog demos).
     #[serde(default)]
     pub auto_launch_when_up_to_date: bool,
-    /// Whether update checks are enabled for this demo (default `true`).
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// Fallback version when receipt is missing (default `0.0.0`).
     #[serde(default = "default_fallback_version")]
     pub fallback_version: String,
-    /// Fast update check timeout in milliseconds.
     #[serde(default = "default_fast_check_timeout_ms")]
     pub fast_check_timeout_ms: u64,
-    /// Optional fixed command-line arguments forwarded to the demo executable.
     #[serde(default)]
     pub args: Vec<String>,
-    /// Optional Ed25519 public key (64 hex chars) for manifest signature verification.
     #[serde(default)]
     pub ed25519_public_key_hex: Option<String>,
-    /// Optional category label for forward-compatible grouping.
     #[serde(default)]
     pub category: Option<String>,
-    /// Optional tags for forward-compatible filtering.
     #[serde(default)]
     pub tags: Vec<String>,
 }
 
 impl CatalogGameEntry {
-    /// Converts a validated catalog entry into a [`GameEntryConfig`].
-    ///
-    /// Remote catalog entries intentionally cannot override `install_dir`,
-    /// `manifest_url_override`, or `asset_base_url` so every demo stays isolated
-    /// under `%LOCALAPPDATA%\Unbound\EngineHub\Demos\<sanitized_id>`.
     #[must_use]
     pub fn to_game_entry_config(&self) -> GameEntryConfig {
         GameEntryConfig {
@@ -204,46 +156,34 @@ impl CatalogGameEntry {
     }
 }
 
-/// On-disk atomic cache wrapper persisted at `catalog-cache.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogCacheFile {
-    /// Cache file schema version.
     pub schema_version: u32,
-    /// Remote URL this cached catalog was fetched from.
     pub source_url: String,
-    /// Last HTTP `ETag` header returned by the remote server.
     #[serde(default)]
     pub etag: Option<String>,
-    /// Unix timestamp (seconds) when this cache entry was saved.
     pub fetched_at_unix_secs: u64,
-    /// Validated demo catalog snapshot.
     pub catalog: DemoCatalog,
 }
 
-/// Outcome of a conditional HTTP catalog fetch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CatalogFetchOutcome {
-    /// Remote returned `200 OK` with a new validated catalog.
     Updated {
         catalog: DemoCatalog,
         etag: Option<String>,
     },
-    /// Remote returned `304 Not Modified`; existing cached catalog remains current.
-    NotModified { catalog: DemoCatalog },
+    NotModified {
+        catalog: DemoCatalog,
+    },
 }
 
-/// Which fallback layer produced the active catalog snapshot.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum CatalogLayer {
-    /// Freshly fetched from remote HTTP endpoint.
     Remote,
-    /// Loaded from local disk `catalog-cache.json`.
     Cache,
-    /// Fallback to compile-time bundled `catalog/demos.json`.
     Bundled,
 }
 
-/// Catalog snapshot tagged with its originating layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedCatalog {
     pub layer: CatalogLayer,
@@ -276,14 +216,12 @@ fn current_unix_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Parses and returns the compile-time bundled `catalog/demos.json`.
 #[must_use]
 pub fn bundled_catalog() -> DemoCatalog {
     parse_and_validate_catalog(BUNDLED_DEMOS_JSON)
         .expect("bundled catalog/demos.json must be valid schema v1 JSON")
 }
 
-/// Converts the compile-time bundled catalog into [`GameEntryConfig`] items.
 #[must_use]
 pub fn bundled_game_entries() -> Vec<GameEntryConfig> {
     bundled_catalog()
@@ -293,8 +231,6 @@ pub fn bundled_game_entries() -> Vec<GameEntryConfig> {
         .collect()
 }
 
-/// Returns the default on-disk cache path (`catalog-cache.json` beside `settings.json`),
-/// honoring `UNBOUND_HUB_CATALOG_CACHE_PATH` when set.
 #[must_use]
 pub fn default_catalog_cache_path() -> PathBuf {
     if let Some(custom) = std::env::var_os(ENV_CATALOG_CACHE_PATH)
@@ -305,7 +241,6 @@ pub fn default_catalog_cache_path() -> PathBuf {
     default_launcher_data_dir().join(CATALOG_CACHE_FILENAME)
 }
 
-/// Applies optional environment variable overrides on top of `[catalog]` config.
 #[must_use]
 pub fn effective_catalog_settings(section: &CatalogSection) -> CatalogSection {
     let mut out = section.clone();
@@ -331,7 +266,6 @@ pub fn effective_catalog_settings(section: &CatalogSection) -> CatalogSection {
     out
 }
 
-/// Extracts `(scheme, host)` from a validated HTTP(S) URL without pulling in `reqwest::Url`.
 fn split_url_scheme_and_host(url: &str) -> Option<(&str, &str)> {
     let (scheme, rest) = url.split_once("://")?;
     if rest.is_empty() || rest.chars().any(char::is_whitespace) || rest.contains('\0') {
@@ -365,11 +299,6 @@ fn is_loopback_catalog_url(url: &str) -> bool {
     split_url_scheme_and_host(url).is_some_and(|(_, host)| is_loopback_host(host))
 }
 
-/// Validates a remote catalog URL.
-///
-/// Only `https://` URLs are allowed by default. Plaintext `http://` is strictly
-/// permitted only for loopback hosts (`127.0.0.1`, `localhost`, `[::1]`) used in
-/// local testing.
 pub fn validate_catalog_url(raw: &str) -> Result<String, CatalogError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -391,7 +320,6 @@ pub fn validate_catalog_url(raw: &str) -> Result<String, CatalogError> {
     }
 }
 
-/// Validates that `github_repo` strictly matches `owner/repo` safe GitHub characters.
 pub fn validate_github_repo(raw: &str) -> Result<(), CatalogError> {
     let trimmed = raw.trim();
     let mut parts = trimmed.split('/');
@@ -437,10 +365,6 @@ pub fn validate_github_repo(raw: &str) -> Result<(), CatalogError> {
     Ok(())
 }
 
-/// Cross-platform strict relative path validator for `executable` and `working_dir`.
-///
-/// Rejects empty paths, NUL bytes, leading slashes/backslashes, Windows drive
-/// prefixes (`C:` even when running on Linux), and any `..` traversal component.
 pub fn validate_safe_relative_path(field: &str, raw: &str) -> Result<(), CatalogError> {
     if raw.contains('\0') {
         return Err(CatalogError::Validation(format!(
@@ -495,7 +419,6 @@ pub fn validate_safe_relative_path(field: &str, raw: &str) -> Result<(), Catalog
     Ok(())
 }
 
-/// Validates a parsed [`DemoCatalog`] against schema and security invariants.
 pub fn validate_catalog(catalog: &DemoCatalog) -> Result<(), CatalogError> {
     if catalog.schema_version != CATALOG_SCHEMA_VERSION {
         return Err(CatalogError::Validation(format!(
@@ -537,7 +460,6 @@ pub fn validate_catalog(catalog: &DemoCatalog) -> Result<(), CatalogError> {
     Ok(())
 }
 
-/// Parses raw JSON text and validates it as a [`DemoCatalog`].
 pub fn parse_and_validate_catalog(raw_json: &str) -> Result<DemoCatalog, CatalogError> {
     let catalog: DemoCatalog =
         serde_json::from_str(raw_json).map_err(|err| CatalogError::Parse(err.to_string()))?;
@@ -545,7 +467,6 @@ pub fn parse_and_validate_catalog(raw_json: &str) -> Result<DemoCatalog, Catalog
     Ok(catalog)
 }
 
-/// Reads and validates the on-disk `catalog-cache.json`, returning `None` if missing or invalid.
 #[must_use]
 pub fn read_catalog_cache(path: &Path) -> Option<CatalogCacheFile> {
     let raw = fs::read_to_string(path).ok()?;
@@ -557,7 +478,6 @@ pub fn read_catalog_cache(path: &Path) -> Option<CatalogCacheFile> {
     Some(cache)
 }
 
-/// Writes `catalog-cache.json` atomically via sibling temporary file + rename.
 pub fn write_catalog_cache_atomic(
     path: &Path,
     cache: &CatalogCacheFile,
@@ -586,7 +506,6 @@ pub fn write_catalog_cache_atomic(
     Ok(())
 }
 
-/// Loads the instant-startup catalog from disk cache, falling back to the bundled manifest.
 #[must_use]
 pub fn load_initial_catalog(cache_path: &Path) -> ResolvedCatalog {
     if let Some(cached) = read_catalog_cache(cache_path) {
@@ -601,7 +520,6 @@ pub fn load_initial_catalog(cache_path: &Path) -> ResolvedCatalog {
     }
 }
 
-/// Persists a freshly fetched catalog payload and compares it against the existing cache.
 fn finish_catalog_fetch(
     source_url: String,
     body: &str,
@@ -633,9 +551,6 @@ fn finish_catalog_fetch(
     })
 }
 
-/// Fetches the remote catalog through `unbound-ui`'s unified network & download client
-/// (`UnifiedDownloadClient`), automatically inheriting proxy, bypass list, timeout, and
-/// mirror pool settings from Settings -> Network & Proxy.
 #[cfg(feature = "gui")]
 pub fn fetch_remote_catalog_with_client(
     client: &unbound_ui::updater::UnifiedDownloadClient,
@@ -650,8 +565,6 @@ pub fn fetch_remote_catalog_with_client(
     finish_catalog_fetch(validated_url, &body, cache_path)
 }
 
-/// Attempts a remote catalog refresh via `UnifiedDownloadClient` and silently degrades to
-/// `cache -> bundled` on any error.
 #[cfg(feature = "gui")]
 #[must_use]
 pub fn refresh_catalog_with_client(
@@ -680,8 +593,6 @@ pub fn refresh_catalog_with_client(
     load_initial_catalog(cache_path)
 }
 
-/// Fetches the remote catalog via `unbound-updater`'s unified [`MirrorHttpClient`] and
-/// updates the local atomic cache.
 pub fn fetch_remote_catalog(
     url: &str,
     timeout: Duration,
@@ -713,7 +624,6 @@ pub fn fetch_remote_catalog(
     finish_catalog_fetch(validated_url, &body, cache_path)
 }
 
-/// Attempts a remote catalog refresh and silently degrades to `cache -> bundled` on any error.
 #[must_use]
 pub fn refresh_catalog_with_fallback(
     settings: &CatalogSection,
@@ -741,11 +651,6 @@ pub fn refresh_catalog_with_fallback(
     load_initial_catalog(cache_path)
 }
 
-/// Merges demo entries according to the 4-layer priority:
-/// 1. Explicit local `launcher.toml` `[[games]]` entries (same `id` overrides catalog; extra local entries preserved)
-/// 2. Fresh remote `catalog/demos.json`
-/// 3. Local disk `catalog-cache.json`
-/// 4. Compile-time bundled `catalog/demos.json`
 #[must_use]
 pub fn merge_catalog_games(
     local_overrides: &[GameEntryConfig],
@@ -784,11 +689,6 @@ pub fn merge_catalog_games(
     merged
 }
 
-/// Resolves the active [`ResolvedGameConfig`] list by combining a [`LauncherConfig`]
-/// with a [`DemoCatalog`] snapshot.
-///
-/// Legacy single-game `[app]` configurations loaded from `launcher.toml` remain
-/// untouched so portable single-game packages preserve 100% backward compatibility.
 #[must_use]
 pub fn resolve_merged_games(
     config: &LauncherConfig,
@@ -977,7 +877,6 @@ mod tests {
         let cached = read_catalog_cache(&cache_path).expect("cache file must be readable");
         assert_eq!(cached.catalog.games.len(), 3);
 
-        // Second identical fetch detects unchanged catalog and returns NotModified.
         let second = fetch_remote_catalog(&url, Duration::from_secs(4), &cache_path).unwrap();
         match second {
             CatalogFetchOutcome::NotModified { catalog } => {
@@ -988,7 +887,6 @@ mod tests {
         }
         handle.join().unwrap();
 
-        // Newly discovered 3rd demo resolves to its own isolated install directory.
         let cfg = LauncherConfig::default_standalone();
         let resolved = resolve_merged_games(&cfg, dir.path(), &cached.catalog);
         assert_eq!(resolved.len(), 3);
@@ -1005,7 +903,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cache_path = dir.path().join(CATALOG_CACHE_FILENAME);
 
-        // 1. No cache + HTTP 500 -> falls back to bundled 2 demos.
         let (url_500, h1) = spawn_mock_http_server(
             |_headers, _| MockResponse {
                 status_line: "HTTP/1.1 500 Internal Server Error".to_owned(),
@@ -1024,7 +921,6 @@ mod tests {
         assert_eq!(res1.layer, CatalogLayer::Bundled);
         assert_eq!(res1.catalog.games.len(), 2);
 
-        // 2. Seed valid 3-demo cache on disk.
         let three_demo = parse_and_validate_catalog(&sample_three_demo_catalog_json()).unwrap();
         write_catalog_cache_atomic(
             &cache_path,
@@ -1038,7 +934,6 @@ mod tests {
         )
         .unwrap();
 
-        // 3. Invalid JSON from remote -> degrades to cached 3 demos without corrupting cache.
         let (url_bad_json, h2) = spawn_mock_http_server(
             |_headers, _| MockResponse {
                 status_line: "HTTP/1.1 200 OK".to_owned(),
@@ -1057,7 +952,6 @@ mod tests {
         assert_eq!(res2.layer, CatalogLayer::Cache);
         assert_eq!(res2.catalog.games.len(), 3);
 
-        // 4. Connection refused (unbound local port) -> degrades to cached 3 demos.
         let closed_listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let closed_port = closed_listener.local_addr().unwrap().port();
         drop(closed_listener);
@@ -1073,7 +967,6 @@ mod tests {
 
     #[test]
     fn security_validation_rejects_malicious_paths_repos_duplicates_schema_and_urls() {
-        // Path traversal, absolute paths, drive prefixes, and NUL bytes.
         for bad_exe in [
             "../evil.exe",
             "bin/../../evil.exe",
@@ -1100,7 +993,6 @@ mod tests {
             );
         }
 
-        // Invalid github_repo formats.
         for bad_repo in [
             "",
             "onlyowner",
@@ -1118,7 +1010,6 @@ mod tests {
         }
         assert!(validate_github_repo("unbound-ui/unbound-engine-demo-diorama").is_ok());
 
-        // Duplicate game IDs.
         let dup_json = serde_json::json!({
             "schema_version": 1,
             "games": [
@@ -1139,7 +1030,6 @@ mod tests {
         .to_string();
         assert!(parse_and_validate_catalog(&dup_json).is_err());
 
-        // Unsupported schema_version.
         let bad_schema = serde_json::json!({
             "schema_version": 99,
             "games": [{
@@ -1152,7 +1042,6 @@ mod tests {
         .to_string();
         assert!(parse_and_validate_catalog(&bad_schema).is_err());
 
-        // URL scheme policy: HTTPS allowed, localhost HTTP allowed, external HTTP / file rejected.
         assert!(validate_catalog_url(DEFAULT_CATALOG_URL).is_ok());
         assert!(validate_catalog_url("http://127.0.0.1:8080/demos.json").is_ok());
         assert!(validate_catalog_url("http://localhost:8080/demos.json").is_ok());
@@ -1199,7 +1088,6 @@ github_repo = "my-fork/sandbox"
         let remote = parse_and_validate_catalog(&sample_three_demo_catalog_json()).unwrap();
         let resolved = resolve_merged_games(&cfg, dir.path(), &remote);
 
-        // 3 remote demos (1 overridden by local) + 1 extra custom local demo = 4 total.
         assert_eq!(resolved.len(), 4);
         assert_eq!(resolved[0].id, DEFAULT_GAME_ID);
         assert_eq!(resolved[0].name, "My Local Survivor Override");
@@ -1209,9 +1097,7 @@ github_repo = "my-fork/sandbox"
             Some("my-fork/survivor")
         );
 
-        // Remote-only 3rd demo is included.
         assert!(resolved.iter().any(|g| g.id == "dev.unbound.racing-demo"));
-        // Custom local demo is preserved.
         let custom = resolved
             .iter()
             .find(|g| g.id == "dev.custom.sandbox")
