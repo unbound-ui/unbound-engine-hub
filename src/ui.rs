@@ -9,14 +9,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use unbound_abi::{Align, Dim, Edges, RawNodeDesc};
-use unbound_app::window_runner::WindowedRunner;
 use unbound_app::{
-    AppContext, AppEvent, Application, DirtyFlags, EventOutcome, SectionDensity, ViewBuilder,
-    WindowCommand,
+    AppContext, AppEvent, Application, DirtyFlags, EventOutcome, HostProfile, SectionDensity,
+    ViewBuilder, WindowCommand, run_windowed_with_host,
 };
 use unbound_icons::FluentIcon;
 use unbound_math::Rect;
-use unbound_platform::backend::PlatformWindow;
 use unbound_platform::{
     TaskbarProgressState, TrayEvent, WindowBackdropMaterial, WindowConfig, WindowCornerPreference,
     WindowPosition, system_prefers_dark_mode,
@@ -1875,11 +1873,7 @@ pub fn run_launcher_window(
         ..WindowConfig::default()
     };
 
-    let runner = WindowedRunner::new(app, &window_config);
-    let win = PlatformWindow::new(&window_config).map_err(|err| {
-        crate::runner::LauncherError::Update(format!("failed to create launcher window: {err}"))
-    })?;
-    win.run(runner).map_err(|err| {
+    run_windowed_with_host(HostProfile::DesktopApp, app, window_config).map_err(|err| {
         crate::runner::LauncherError::Update(format!("launcher window exited with error: {err}"))
     })?;
     Ok(())
@@ -1910,7 +1904,11 @@ mod tests {
         let settings = LauncherSettingsHost::load_from_path(settings_path, true);
         let cache_path = launcher_dir.join("catalog-cache.json");
         let app = StandaloneLauncherApp::with_settings_and_cache(options, settings, cache_path);
-        let mut rt = AppRuntime::new(app, Vec2::new(WINDOW_WIDTH as f32, WINDOW_HEIGHT as f32));
+        let mut rt = AppRuntime::with_host_capabilities(
+            app,
+            Vec2::new(WINDOW_WIDTH as f32, WINDOW_HEIGHT as f32),
+            HostProfile::DesktopApp.capabilities(),
+        );
         let _ = rt.frame(0.0);
         // 清空首帧可能产生的初始化窗口命令（如背景材质同步）。
         let _ = rt.drain_window_commands();

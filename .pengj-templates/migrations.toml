@@ -30,10 +30,20 @@
 # 上游依赖迁移水位线清单
 schema_version = 1
 
-[[upstreams]]
+[[upstream]]
+name = "unbound-ui"
 repo = "unbound-ui/unbound-ui"
-pinned_rev = "7b6f5e01ce605d924cfaf967682ac3ce3800191e"
+kind = "cargo-git"
+manifest_path = "Cargo.toml"
+last_migrated_ref = "6b304c4165bca4c04e77fb2356f9612d319e4a67"
+applied_ids = ["2026-12-26-host-profile-explicit-entry-and-hotkey-migration"]
+dismissed_ids = []
 
-[[upstreams]]
+[[upstream]]
+name = "unbound-updater"
 repo = "unbound-ui/unbound-updater"
-pinned_rev = "29948eef06c7917e2a224afb2d5f2f21ae24ac9e"
+kind = "cargo-git"
+manifest_path = "Cargo.toml"
+last_migrated_ref = "29948eef06c7917e2a224afb2d5f2f21ae24ac9e"
+applied_ids = []
+dismissed_ids = []
