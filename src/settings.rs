@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use unbound_abi::{Dim, RawNodeDesc};
+use unbound_app::control_plane::JobManager;
 use unbound_app::i18n::Locale;
 use unbound_app::{AppContext, ViewBuilder};
 use unbound_math::Color;
@@ -11,7 +12,7 @@ use unbound_settings::{
     PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY, STANDARD_GENERAL_MODULE_ID, SettingsActionDecoder,
     SettingsEvent, SettingsModuleId, SettingsRegistry, SettingsSidebarSurface,
     SettingsSystemBuilder, SettingsViewBuilderExt, SettingsViewConfig, StandardDesktopCapabilities,
-    UpdateChannel, store_backdrop_preference, store_background_settings, store_clamped_ui_scale,
+    store_backdrop_preference, store_background_settings, store_clamped_ui_scale,
     store_effective_backdrop_strength, store_effective_theme_kind, store_frame_pacing_config,
     store_window_close_policy,
 };
@@ -21,13 +22,14 @@ use unbound_ui::settings::{
     FileSettingsPersistence, SettingsController, SettingsPersistenceBackend,
 };
 use unbound_ui::updater::{
-    AppUpdaterConfig, BridgeEventOutcome, BridgeHostAction, UnifiedDownloadClient,
-    UpdateSettingsBridge, UpdateStatusBadgeSnapshot, network_profile_from_settings_store,
+    AppUpdaterRuntime, BridgeEventOutcome, BridgeHostAction, UnifiedDownloadClient,
+    UpdateSettingsBridge, UpdateStatusBadgeSnapshot, UpdaterCapabilityProvider,
+    network_profile_from_settings_store,
 };
 use unbound_updater::SharedNetworkProfile;
 
-use crate::config::{DEFAULT_LAUNCHER_GITHUB_REPO, LauncherConfig, default_launcher_data_dir};
-use crate::runner::{LAUNCHER_VERSION, resolve_updates_dir_for_id};
+use crate::config::{LauncherConfig, default_launcher_data_dir};
+use crate::runner::{LAUNCHER_VERSION, build_launcher_updater_config};
 
 pub const SETTINGS_VIEW_HOST_KEY: u64 = 0x4C4E_5345_5454_0001;
 pub const SETTINGS_VIEW_ROOT_KEY: u64 = 0x4C4E_5345_5454_0002;
@@ -59,44 +61,7 @@ fn build_updater_bridge(
     config: &LauncherConfig,
     waker: Option<Arc<dyn Fn() + Send + Sync>>,
 ) -> Option<UpdateSettingsBridge> {
-    let repo = config
-        .launcher_update
-        .github_repo
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_LAUNCHER_GITHUB_REPO);
-    let updates_dir =
-        resolve_updates_dir_for_id(launcher_dir, "dev.unbound.engine-hub").join("self");
-    let channel = match config
-        .launcher_update
-        .channel
-        .trim()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "preview" | "prerelease" | "beta" => UpdateChannel::Preview,
-        _ => UpdateChannel::Stable,
-    };
-
-    let mut updater_cfg = AppUpdaterConfig::new(
-        repo,
-        "Unbound Engine Hub",
-        LAUNCHER_VERSION,
-        &config.launcher_update.updater_helper,
-    )
-    .with_channel(channel)
-    .with_paths(
-        launcher_dir.to_path_buf(),
-        updates_dir,
-        current_exe.to_path_buf(),
-    )
-    .with_ed25519_public_key_hex(config.launcher_update.ed25519_public_key_hex.as_deref());
-
-    if let Some(cb) = waker {
-        updater_cfg = updater_cfg.with_wake(cb);
-    }
-
+    let updater_cfg = build_launcher_updater_config(launcher_dir, current_exe, config, waker);
     UpdateSettingsBridge::from_config_deferred(updater_cfg).ok()
 }
 
@@ -228,6 +193,23 @@ impl LauncherSettingsHost {
     }
 
     #[must_use]
+    pub fn updater_runtime(&self) -> Option<Arc<AppUpdaterRuntime>> {
+        self.updater_bridge
+            .as_ref()
+            .map(UpdateSettingsBridge::runtime)
+            .cloned()
+    }
+
+    #[must_use]
+    pub fn updater_capability_provider(
+        &self,
+        jobs: JobManager,
+    ) -> Option<UpdaterCapabilityProvider> {
+        self.updater_runtime()
+            .map(|rt| UpdaterCapabilityProvider::new(rt, jobs))
+    }
+
+    #[must_use]
     pub fn has_launcher_update(&self) -> bool {
         self.updater_bridge.as_ref().is_some_and(|bridge| {
             !matches!(bridge.badge_snapshot(), UpdateStatusBadgeSnapshot::None)
@@ -247,14 +229,10 @@ impl LauncherSettingsHost {
 
     #[must_use]
     pub fn active_network_profile(&self) -> SharedNetworkProfile {
-        let ui_profile = match self.updater_bridge {
+        match self.updater_bridge {
             Some(ref bridge) => bridge.active_profile(),
             None => network_profile_from_settings_store(self.controller.store()),
-        };
-        serde_json::to_string(&ui_profile)
-            .ok()
-            .and_then(|json| serde_json::from_str::<SharedNetworkProfile>(&json).ok())
-            .unwrap_or_default()
+        }
     }
 
     #[must_use]

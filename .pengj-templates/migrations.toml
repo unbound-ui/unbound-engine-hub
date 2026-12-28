@@ -35,7 +35,7 @@ name = "unbound-ui"
 repo = "unbound-ui/unbound-ui"
 kind = "cargo-git"
 manifest_path = "Cargo.toml"
-last_migrated_ref = "6b304c4165bca4c04e77fb2356f9612d319e4a67"
+last_migrated_ref = "8c7fdb21d6af683cad1279c65c8953febc4253f7"
 applied_ids = ["2026-12-26-host-profile-explicit-entry-and-hotkey-migration"]
 dismissed_ids = []
 
@@ -44,6 +44,6 @@ name = "unbound-updater"
 repo = "unbound-ui/unbound-updater"
 kind = "cargo-git"
 manifest_path = "Cargo.toml"
-last_migrated_ref = "29948eef06c7917e2a224afb2d5f2f21ae24ac9e"
+last_migrated_ref = "a8299a016e82fef777816efa7f9bf79bce018c56"
 applied_ids = []
 dismissed_ids = []
