@@ -10,7 +10,7 @@
  * Source MUST remain 100% pure ASCII for bilingual i18n_audit compliance.
  */
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -18,7 +18,9 @@ const ASSET_URL_PATTERN = "(?:https:\\/\\/github\\.com\\/user-attachments\\/asse
 const IMAGE_SOFT_LIMIT_BYTES = 300 * 1024;
 const IMAGE_HARD_LIMIT_BYTES = 1024 * 1024;
 const VIDEO_SOFT_LIMIT_BYTES = 1536 * 1024;
+const VIDEO_AUDIO_SOFT_LIMIT_BYTES = 2048 * 1024;
 const VIDEO_HARD_LIMIT_BYTES = 4 * 1024 * 1024;
+const DEFAULT_MIN_AUDIO_DB = -50;
 const MIN_MEDIA_BYTES = 1024;
 
 const FULLWIDTH_COLON = "\uFF1A";
@@ -42,6 +44,8 @@ function printUsage() {
       "",
       "Options:",
       "  --check-file <path>                 Preflight local WebP/MP4 media (repeatable)",
+      "  --require-audio                     Require non-silent AAC audio track on MP4 --check-file inputs",
+      "  --min-audio-db <dB>                 Minimum peak volume dB for --require-audio (default: -50)",
       "  --repo <owner/repo>                 Target GitHub repo (auto-inferred if omitted)",
       "  --manifest <path>                   Visual manifest path (default: .github/visual-manifest.toml)",
       "  --board <id>                        Board ID from [[visual_boards]] (or 'default' in single-board mode)",
@@ -110,6 +114,8 @@ function parseArgs(argv) {
     items: [],
     replaceOps: [],
     checkFiles: [],
+    requireAudio: false,
+    minAudioDb: DEFAULT_MIN_AUDIO_DB,
     ciReport: "",
     dryRun: false,
     qaChecked: false,
@@ -141,6 +147,10 @@ function parseArgs(argv) {
     }
     if (key === "--sync-hub") {
       options.syncHub = true;
+      continue;
+    }
+    if (key === "--require-audio") {
+      options.requireAudio = true;
       continue;
     }
     if (key === "--sync-regression-issue") {
@@ -201,6 +211,14 @@ function parseArgs(argv) {
       case "--check-file":
         options.checkFiles.push(value);
         break;
+      case "--min-audio-db": {
+        const parsed = Number(value.trim());
+        if (!Number.isFinite(parsed) || parsed > 0) {
+          throw new Error(`Invalid --min-audio-db value (expected finite dB <= 0): ${value}`);
+        }
+        options.minAudioDb = parsed;
+        break;
+      }
       case "--ci-report":
         options.ciReport = value.trim();
         break;
@@ -276,7 +294,60 @@ function parseArgs(argv) {
   return options;
 }
 
-function validateLocalMediaFiles(filePaths) {
+function verifyMp4AudioHealth(absPath, rawPath, minAudioDb) {
+  const probe = spawnSync(
+    "ffprobe",
+    [
+      "-v",
+      "error",
+      "-select_streams",
+      "a",
+      "-show_entries",
+      "stream=codec_name",
+      "-of",
+      "default=noprint_wrappers=1:nokey=1",
+      absPath,
+    ],
+    { encoding: "utf8" },
+  );
+  if (probe.error) {
+    throw new Error(`--require-audio needs ffprobe on PATH (${probe.error.message}): ${rawPath}`);
+  }
+  const codecs = (probe.stdout || "")
+    .split(/\r?\n/)
+    .map((line) => line.trim().toLowerCase())
+    .filter(Boolean);
+  if (codecs.length === 0) {
+    throw new Error(`MP4 is missing required audio stream (--require-audio): ${rawPath}`);
+  }
+  if (!codecs.includes("aac")) {
+    throw new Error(`MP4 audio codec must be AAC for GitHub inline playback (found: ${codecs.join(",")}): ${rawPath}`);
+  }
+  const vol = spawnSync(
+    "ffmpeg",
+    ["-hide_banner", "-nostats", "-i", absPath, "-af", "volumedetect", "-f", "null", "-"],
+    { encoding: "utf8" },
+  );
+  if (vol.error) {
+    throw new Error(`--require-audio needs ffmpeg on PATH (${vol.error.message}): ${rawPath}`);
+  }
+  const match = (vol.stderr || "").match(/max_volume:\s*(-?\d+(?:\.\d+)?|-inf)\s*dB/i);
+  if (!match) {
+    throw new Error(`Unable to measure MP4 audio peak volume via volumedetect: ${rawPath}`);
+  }
+  const rawDb = match[1].toLowerCase();
+  const maxDb = rawDb === "-inf" ? -Infinity : Number(rawDb);
+  if (!Number.isFinite(maxDb) || maxDb < minAudioDb) {
+    throw new Error(
+      `MP4 audio track is silent or below threshold (max_volume=${rawDb} dB < ${minAudioDb} dB): ${rawPath}`,
+    );
+  }
+  return maxDb;
+}
+
+function validateLocalMediaFiles(filePaths, mediaOpts = {}) {
+  const requireAudio = Boolean(mediaOpts.requireAudio);
+  const minAudioDb = Number.isFinite(mediaOpts.minAudioDb) ? mediaOpts.minAudioDb : DEFAULT_MIN_AUDIO_DB;
   for (const rawPath of filePaths) {
     const absPath = resolve(rawPath);
     const stat = statSync(absPath);
@@ -328,10 +399,17 @@ function validateLocalMediaFiles(filePaths) {
       if (bytes > VIDEO_HARD_LIMIT_BYTES) {
         throw new Error(`MP4 exceeds 4 MiB hard limit (${(bytes / 1024 / 1024).toFixed(2)} MiB): ${rawPath}`);
       }
-      if (bytes > VIDEO_SOFT_LIMIT_BYTES) {
-        console.warn(`[warn] MP4 exceeds 1.5 MiB soft target (${(bytes / 1024 / 1024).toFixed(2)} MiB): ${rawPath}`);
+      const softLimit = requireAudio ? VIDEO_AUDIO_SOFT_LIMIT_BYTES : VIDEO_SOFT_LIMIT_BYTES;
+      if (bytes > softLimit) {
+        const softLabel = requireAudio ? "2 MiB" : "1.5 MiB";
+        console.warn(`[warn] MP4 exceeds ${softLabel} soft target (${(bytes / 1024 / 1024).toFixed(2)} MiB): ${rawPath}`);
       }
-      console.log(`[ok] MP4 ${(bytes / 1024).toFixed(1)} KB: ${rawPath}`);
+      if (requireAudio) {
+        const peakDb = verifyMp4AudioHealth(absPath, rawPath, minAudioDb);
+        console.log(`[ok] MP4+AAC ${(bytes / 1024).toFixed(1)} KB (peak ${peakDb.toFixed(1)} dB): ${rawPath}`);
+      } else {
+        console.log(`[ok] MP4 ${(bytes / 1024).toFixed(1)} KB: ${rawPath}`);
+      }
       continue;
     }
 
@@ -1776,7 +1854,10 @@ function main() {
   }
 
   if (options.checkFiles.length > 0) {
-    validateLocalMediaFiles(options.checkFiles);
+    validateLocalMediaFiles(options.checkFiles, {
+      requireAudio: options.requireAudio,
+      minAudioDb: options.minAudioDb,
+    });
     if (
       !options.board &&
       !options.issue &&

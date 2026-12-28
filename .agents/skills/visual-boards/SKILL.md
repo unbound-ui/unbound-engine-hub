@@ -29,7 +29,7 @@ description: >-
 | 媒介类型 | 适用场景 | 省流量格式与体积红线 |
 | :--- | :--- | :--- |
 | **静态图（WebP，禁直传 PNG）** | 静态布局、对齐、间距、图标清晰度、文案排版、弹窗/空态/报错态 | 统一 **`.webp`（`q=82–85`）**，单张目标 `< 300 KB`、硬上限 `1 MiB`；`--check-file` 硬拦截 PNG |
-| **短视频（高压缩 H.264 MP4，禁 WebM/GIF）** | 连续动态交互：拖拽预览与落盘、滚动/缩放流畅度、动效过渡、播放与进度拖动 | **`libx264` + `yuv420p` + `CRF 28` + `15–20fps` + `-movflags +faststart`**（无声加 `-an`），`<= 20s`、目标 `< 1.5 MiB`、硬上限 `4 MiB`；裸链独占一行（严禁进 Markdown 表格）；`--check-file` 硬拦截 WebM 与 GIF |
+| **短视频（高压缩 H.264 MP4，禁 WebM/GIF）** | 连续动态交互或多模态实证：拖拽预览与落盘、滚动/缩放流畅度、动效过渡、UI 点击播放联动的带声实况录屏 | **`libx264` + `yuv420p` + `CRF 28` + `15–20fps` + `-movflags +faststart`**（无声加 `-an`；`flows` 声明 `audio = true` 时保留 **`aac` 音轨**并校验非静音），`<= 20s`、目标无声 `< 1.5 MiB` / 带声 `< 2 MiB`、硬上限 `4 MiB`；裸链独占一行（严禁进 Markdown 表格）；`--check-file` 硬拦截 WebM 与 GIF（传 `--require-audio` 时硬校验音轨存在与非静音） |
 
 ### 2.2 自适应多平台排版规则
 
@@ -66,9 +66,11 @@ description: >-
 脚本源码保持 **100% 纯英文/ASCII**（满足双向 `i18n_audit` 门禁）。
 
 ```bash
-# 1. 上传前本地预检（硬拦截 PNG/WebM/GIF/空文件/超限文件）
+# 1. 上传前本地预检（硬拦截 PNG/WebM/GIF/空文件/超限文件；带声流追加 --require-audio）
 node .agents/skills/visual-boards/scripts/sync-visual-board.mjs \
   --check-file out.webp --check-file out.mp4
+node .agents/skills/visual-boards/scripts/sync-visual-board.mjs \
+  --check-file playback-with-audio.mp4 --require-audio --min-audio-db -50
 
 # 2. 实况多平台整块更新（自适应 1 / 2-3 / 4+ 排版，无需 --qa-checked）
 node .agents/skills/visual-boards/scripts/sync-visual-board.mjs \
