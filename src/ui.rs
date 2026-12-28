@@ -5,10 +5,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use serde_json::json;
 use unbound_abi::{Align, Dim, Edges, RawNodeDesc};
+use unbound_app::control_plane::{ControlPlaneConfig, ControlPlanePolicy, JobManager};
 use unbound_app::{
-    AppContext, AppEvent, Application, DirtyFlags, EventOutcome, HostProfile, SectionDensity,
-    ViewBuilder, WindowCommand, run_windowed_with_host,
+    AppContext, AppEvent, AppVersionInfo, Application, CapabilityRegistrar, DirtyFlags,
+    EventOutcome, GracefulExitDecision, HostProfile, SectionDensity, ViewBuilder, WindowCommand,
+    WindowedRunOptions, run_windowed_with_options,
 };
 use unbound_icons::FluentIcon;
 use unbound_math::Rect;
@@ -30,10 +33,15 @@ use crate::catalog::{
     refresh_catalog_with_client, refresh_catalog_with_fallback, resolve_merged_games,
 };
 use crate::config::{LauncherConfig, ResolvedGameConfig};
+use crate::demo_lifecycle::{
+    DEFAULT_GRACEFUL_EXIT_TIMEOUT, DEFAULT_HEALTH_PROBE_TIMEOUT, DemoHealthStatus, DemoStopOutcome,
+    probe_demo_pid_health, stop_demo_process,
+};
 use crate::runner::{
     FastCheckOutcome, GameInstallState, LAUNCHER_VERSION, check_game_update_with_profile,
     detect_game_install_state, format_bytes, install_or_update_game_with_profile,
-    launch_game_process, open_folder_in_file_manager, uninstall_game,
+    launch_game_process, open_folder_in_file_manager, register_updater_capability_provider,
+    uninstall_game,
 };
 use crate::settings::{LauncherCloseAction, LauncherSettingsHost};
 use crate::tray::{
@@ -447,6 +455,9 @@ struct StandaloneLauncherApp {
     tray: Option<LauncherTray>,
     queue: Arc<Mutex<VecDeque<WorkerMessage>>>,
     running_child: Arc<Mutex<Option<(usize, Child)>>>,
+    running_demo_health: Arc<Mutex<Option<DemoHealthStatus>>>,
+    last_health_probe: Option<Instant>,
+    updater_job_manager: JobManager,
     shutdown_flag: Arc<AtomicBool>,
     poll_interval: Option<Duration>,
 }
@@ -483,6 +494,9 @@ impl StandaloneLauncherApp {
             tray: None,
             queue: Arc::new(Mutex::new(VecDeque::new())),
             running_child: Arc::new(Mutex::new(None)),
+            running_demo_health: Arc::new(Mutex::new(None)),
+            last_health_probe: None,
+            updater_job_manager: JobManager::with_defaults(),
             shutdown_flag: Arc::new(AtomicBool::new(false)),
             poll_interval,
         }
@@ -861,7 +875,43 @@ impl StandaloneLauncherApp {
         }
     }
 
+    fn stop_running_demo_gracefully(
+        &mut self,
+        state: Option<&mut LauncherAppState>,
+        reason: &str,
+    ) -> Option<DemoStopOutcome> {
+        let taken = {
+            let mut guard = self
+                .running_child
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.take()
+        };
+        let (idx, mut child) = taken?;
+        let outcome = stop_demo_process(&mut child, reason, DEFAULT_GRACEFUL_EXIT_TIMEOUT, None);
+        *self
+            .running_demo_health
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.last_health_probe = None;
+        if let Some(app_state) = state {
+            app_state.running_game_index = None;
+            if let Some(game) = app_state.games.get_mut(idx) {
+                game.install_state =
+                    detect_game_install_state(&self.options.launcher_dir, &game.config);
+                game.status = match &game.install_state {
+                    GameInstallState::Installed { version } => GameStatusKind::InstalledReady {
+                        version: version.clone(),
+                    },
+                    GameInstallState::NotInstalled => GameStatusKind::ReadyToInstall,
+                };
+            }
+        }
+        Some(outcome)
+    }
+
     fn poll_running_child(&mut self, state: &mut LauncherAppState) -> bool {
+        let mut active_pid: Option<u32> = None;
         let exited = {
             let mut guard = self
                 .running_child
@@ -873,7 +923,10 @@ impl StandaloneLauncherApp {
                         *guard = None;
                         Some(idx)
                     }
-                    Ok(None) => None,
+                    Ok(None) => {
+                        active_pid = Some(child.id());
+                        None
+                    }
                 }
             } else {
                 None
@@ -882,6 +935,11 @@ impl StandaloneLauncherApp {
 
         if let Some(idx) = exited {
             state.running_game_index = None;
+            *self
+                .running_demo_health
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            self.last_health_probe = None;
             if let Some(game) = state.games.get_mut(idx) {
                 game.install_state =
                     detect_game_install_state(&self.options.launcher_dir, &game.config);
@@ -897,6 +955,22 @@ impl StandaloneLauncherApp {
                 tray.flush_deferred_notifications(zh);
             }
             return true;
+        }
+
+        if let Some(pid) = active_pid {
+            let should_probe = self
+                .last_health_probe
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
+            if should_probe {
+                self.last_health_probe = Some(Instant::now());
+                let health_slot = Arc::clone(&self.running_demo_health);
+                std::thread::spawn(move || {
+                    let status = probe_demo_pid_health(pid, None, DEFAULT_HEALTH_PROBE_TIMEOUT);
+                    *health_slot
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(status);
+                });
+            }
         }
         false
     }
@@ -939,6 +1013,7 @@ impl StandaloneLauncherApp {
     }
 
     fn exit_launcher(&mut self, ctx: &mut AppContext) {
+        let _ = self.stop_running_demo_gracefully(None, "hub_exit_launcher");
         self.shutdown_flag.store(true, Ordering::Relaxed);
         self.settings.on_exit();
         ctx.push_window_command(WindowCommand::ExitApp);
@@ -1069,7 +1144,7 @@ impl StandaloneLauncherApp {
                                 game_summary,
                                 ..
                             } => {
-                                game.release_notes = game_summary.release_notes.clone();
+                                game.release_notes = None;
                                 game.status = GameStatusKind::LauncherUpdateRequired {
                                     game_version: game_summary.target_version.clone(),
                                     required_launcher_version: required_launcher_version.clone(),
@@ -1079,7 +1154,7 @@ impl StandaloneLauncherApp {
                             }
                             FastCheckOutcome::GameUpdateAvailable { summary, .. } => {
                                 game.error_message = None;
-                                game.release_notes = summary.release_notes.clone();
+                                game.release_notes = None;
                                 let installed = game.is_installed();
                                 game.status = GameStatusKind::UpdateAvailable {
                                     target_version: summary.target_version.clone(),
@@ -1541,6 +1616,58 @@ fn render_empty_library_page(view: &mut ViewBuilder<'_>, zh: bool) {
 impl Application for StandaloneLauncherApp {
     type State = LauncherAppState;
 
+    fn register_capabilities(&self, registrar: &mut CapabilityRegistrar) {
+        if let Some(provider) = self
+            .settings
+            .updater_capability_provider(self.updater_job_manager.clone())
+        {
+            register_updater_capability_provider(registrar, provider);
+        }
+    }
+
+    fn app_version_info(&self) -> Option<AppVersionInfo> {
+        Some(AppVersionInfo::new("unbound-engine-hub", LAUNCHER_VERSION))
+    }
+
+    fn on_health_check(&self, state: &Self::State, _ctx: &AppContext) -> Option<serde_json::Value> {
+        let running_pid = self
+            .running_child
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|(idx, child)| (*idx, child.id()));
+        let demo_health = self
+            .running_demo_health
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        Some(json!({
+            "launcherVersion": LAUNCHER_VERSION,
+            "gameCount": state.games.len(),
+            "updaterReady": self.settings.updater_runtime().is_some(),
+            "runningDemo": running_pid.map(|(idx, pid)| json!({
+                "index": idx,
+                "pid": pid,
+                "health": demo_health,
+            })),
+        }))
+    }
+
+    fn on_graceful_exit(
+        &mut self,
+        state: &mut Self::State,
+        _ctx: &mut AppContext,
+    ) -> GracefulExitDecision {
+        let _ = self.stop_running_demo_gracefully(Some(state), "hub_graceful_exit");
+        GracefulExitDecision::Allow
+    }
+
+    fn on_app_exit(&mut self, state: &mut Self::State, _ctx: &mut AppContext) {
+        let _ = self.stop_running_demo_gracefully(Some(state), "hub_app_exit");
+        self.shutdown_flag.store(true, Ordering::Relaxed);
+        self.settings.on_exit();
+    }
+
     fn init(&mut self, ctx: &mut AppContext) -> Self::State {
         self.settings.sync_to_context(ctx);
         let theme = self.settings.effective_theme();
@@ -1855,7 +1982,12 @@ pub fn run_launcher_window(
         ..WindowConfig::default()
     };
 
-    run_windowed_with_host(HostProfile::DesktopApp, app, window_config).map_err(|err| {
+    let control_plane_config = ControlPlaneConfig::default()
+        .with_policy(ControlPlanePolicy::Enabled)
+        .with_app_name("unbound-engine-hub");
+    let run_opts = WindowedRunOptions::new(HostProfile::DesktopApp, window_config, app)
+        .with_control_plane_config(control_plane_config);
+    run_windowed_with_options(run_opts).map_err(|err| {
         crate::runner::LauncherError::Update(format!("launcher window exited with error: {err}"))
     })?;
     Ok(())
@@ -2180,5 +2312,93 @@ mod tests {
         );
         assert_eq!(rt.state().selected_game_index(), Some(2));
         assert!(rt.widget_rect(keys::BTN_PRIMARY).is_some());
+    }
+
+    #[test]
+    fn control_plane_capabilities_version_health_and_graceful_exit_are_wired() {
+        let (dir, mut rt) = build_test_runtime();
+        let inv_ctx = unbound_app::InvocationContext::new(
+            unbound_app::InvocationActor::Cli,
+            "ui-control-plane-test",
+        );
+
+        let version_info = rt
+            .app()
+            .app_version_info()
+            .expect("app_version_info must be populated");
+        assert_eq!(version_info.app_name, "unbound-engine-hub");
+        assert_eq!(version_info.app_version, LAUNCHER_VERSION);
+
+        let version_json = rt
+            .dispatch_capability("app.version", json!({}), &inv_ctx)
+            .expect("app.version must succeed");
+        assert_eq!(
+            version_json.get("appName").and_then(|v| v.as_str()),
+            Some("unbound-engine-hub")
+        );
+        assert_eq!(
+            version_json.get("appVersion").and_then(|v| v.as_str()),
+            Some(LAUNCHER_VERSION)
+        );
+
+        let health_json = rt
+            .dispatch_capability("app.health", json!({}), &inv_ctx)
+            .expect("app.health must succeed");
+        let custom = health_json
+            .get("custom")
+            .expect("app.health must include custom payload");
+        assert_eq!(
+            custom.get("launcherVersion").and_then(|v| v.as_str()),
+            Some(LAUNCHER_VERSION)
+        );
+        assert_eq!(custom.get("gameCount").and_then(|v| v.as_u64()), Some(2));
+        assert_eq!(
+            custom.get("updaterReady").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        assert!(
+            custom
+                .get("runningDemo")
+                .is_some_and(serde_json::Value::is_null)
+        );
+
+        let registrar = rt.collect_capability_registrar();
+        let cp_dir = dir.path().join("cp-runtime");
+        let gateway = unbound_app::control_plane::ControlPlaneGateway::start(
+            ControlPlaneConfig::default()
+                .with_policy(ControlPlanePolicy::Enabled)
+                .with_app_name("unbound-engine-hub-test")
+                .with_runtime_dir(cp_dir.clone()),
+        )
+        .expect("start control plane gateway");
+        gateway
+            .apply_capability_registrar(registrar)
+            .expect("apply capability registrar");
+        let manifest = crate::demo_lifecycle::find_child_manifest(
+            std::process::id(),
+            Some(&cp_dir.join("instances")),
+        )
+        .expect("control plane manifest must be discoverable");
+        let status_resp = crate::demo_lifecycle::invoke_instance_capability(
+            &manifest,
+            unbound_updater_ui::CAPABILITY_UPDATE_STATUS,
+            json!({}),
+            Duration::from_secs(2),
+        )
+        .expect("update.status via control plane gateway must succeed");
+        assert!(status_resp.is_object());
+        drop(gateway);
+
+        let graceful_json = rt
+            .dispatch_capability(
+                "app.graceful_exit",
+                json!({ "reason": "test_shutdown" }),
+                &inv_ctx,
+            )
+            .expect("app.graceful_exit must succeed");
+        assert_eq!(
+            graceful_json.get("accepted").and_then(|v| v.as_bool()),
+            Some(true)
+        );
     }
 }

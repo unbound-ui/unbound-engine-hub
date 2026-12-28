@@ -2,24 +2,35 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use thiserror::Error;
+use unbound_app::control_plane::{JobId, JobManager, JobState};
+use unbound_app::{CapabilityRegistrar, InvocationActor, InvocationContext};
+use unbound_settings::UpdateChannel;
+use unbound_updater::progress::UpdateProgressPhase;
 use unbound_updater::{
     Ed25519ManifestVerifier, IncrementalUpdateRequest, MirrorArtifactFetcher, MirrorHttpClient,
-    ProgressSink, SharedNetworkProfile, StagedUpdateReport, SystemProcessLauncher,
-    ThrottledProgressReporter, UpdateCheckSummary, UpdateCoordinator, UpdateProgressSnapshot,
-    build_rollback_backup_dir, commit_and_launch_updater, current_unix_secs,
-    shared_mirror_race_cache,
+    ProgressSink, SharedNetworkProfile, StagedUpdateReport, ThrottledProgressReporter,
+    UpdateCheckSummary, UpdateCoordinator, UpdateProgressSnapshot, build_rollback_backup_dir,
+    current_unix_secs, shared_mirror_race_cache,
 };
 use unbound_updater_core::{
     FileReplacement, FileTransactionOptions, ManifestSignatureVerifier, SemVer,
     UNBOUND_INSTALLER_RECEIPT_FILENAME, apply_file_transaction_with_options,
-    cleanup_rollback_backups, parse_staged_manifest, sync_installer_receipt,
+    cleanup_rollback_backups, parse_staged_manifest,
+};
+use unbound_updater_ui::{
+    AppUpdaterConfig, AppUpdaterRuntime, CAPABILITY_UPDATE_APPLY, CAPABILITY_UPDATE_CHECK,
+    CAPABILITY_UPDATE_STATUS, UpdaterCapabilityProvider,
 };
 
-use crate::config::{LauncherConfig, ResolvedGameConfig, parse_release_channel, sanitize_app_id};
+use crate::config::{
+    DEFAULT_LAUNCHER_GITHUB_REPO, LauncherConfig, ResolvedGameConfig, parse_release_channel,
+    sanitize_app_id,
+};
 
 pub const LAUNCHER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -242,10 +253,6 @@ fn build_fetcher_with_profile(
     Ok(MirrorArtifactFetcher::new(client))
 }
 
-fn build_fetcher() -> Result<MirrorArtifactFetcher, LauncherError> {
-    build_fetcher_with_profile(SharedNetworkProfile::default())
-}
-
 pub fn build_resolved_game_update_request(
     launcher_dir: &Path,
     game: &ResolvedGameConfig,
@@ -415,15 +422,6 @@ pub fn check_game_update_with_profile(
                     current_version: current_game_version,
                 };
             }
-            if let Some(required) =
-                launcher_upgrade_required(LAUNCHER_VERSION, summary.min_launcher_version.as_deref())
-            {
-                return FastCheckOutcome::LauncherUpdateRequired {
-                    current_launcher_version: LAUNCHER_VERSION.to_owned(),
-                    required_launcher_version: required,
-                    game_summary: summary,
-                };
-            }
             FastCheckOutcome::GameUpdateAvailable {
                 current_game_version,
                 summary,
@@ -474,11 +472,156 @@ pub fn fast_check_game_update(
     )
 }
 
+#[must_use]
+pub fn build_launcher_updater_config(
+    launcher_dir: &Path,
+    current_exe: &Path,
+    config: &LauncherConfig,
+    waker: Option<Arc<dyn Fn() + Send + Sync>>,
+) -> AppUpdaterConfig {
+    let repo = config
+        .launcher_update
+        .github_repo
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_LAUNCHER_GITHUB_REPO);
+    let updates_dir =
+        resolve_updates_dir_for_id(launcher_dir, "dev.unbound.engine-hub").join("self");
+    let channel = match config
+        .launcher_update
+        .channel
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "preview" | "prerelease" | "beta" => UpdateChannel::Preview,
+        _ => UpdateChannel::Stable,
+    };
+
+    let mut updater_cfg = AppUpdaterConfig::new(
+        repo,
+        "Unbound Engine Hub",
+        LAUNCHER_VERSION,
+        &config.launcher_update.updater_helper,
+    )
+    .with_channel(channel)
+    .with_paths(
+        launcher_dir.to_path_buf(),
+        updates_dir,
+        current_exe.to_path_buf(),
+    )
+    .with_ed25519_public_key_hex(config.launcher_update.ed25519_public_key_hex.as_deref());
+
+    if let Some(cb) = waker {
+        updater_cfg = updater_cfg.with_wake(cb);
+    }
+    updater_cfg
+}
+
+pub fn build_launcher_updater_runtime(
+    launcher_dir: &Path,
+    current_exe: &Path,
+    config: &LauncherConfig,
+    waker: Option<Arc<dyn Fn() + Send + Sync>>,
+) -> Result<Arc<AppUpdaterRuntime>, LauncherError> {
+    let updater_cfg = build_launcher_updater_config(launcher_dir, current_exe, config, waker);
+    let runtime = AppUpdaterRuntime::new_deferred(updater_cfg)
+        .map_err(|err| LauncherError::Update(err.to_string()))?;
+    Ok(Arc::new(runtime))
+}
+
+pub fn build_launcher_updater_provider(
+    launcher_dir: &Path,
+    current_exe: &Path,
+    config: &LauncherConfig,
+    jobs: JobManager,
+) -> Result<UpdaterCapabilityProvider, LauncherError> {
+    let runtime = build_launcher_updater_runtime(launcher_dir, current_exe, config, None)?;
+    Ok(UpdaterCapabilityProvider::new(runtime, jobs))
+}
+
+pub fn register_updater_capability_provider(
+    registrar: &mut CapabilityRegistrar,
+    provider: UpdaterCapabilityProvider,
+) {
+    for (name, handler) in provider.handlers() {
+        registrar.register_handler(name, handler);
+    }
+    registrar.register_provider(provider);
+}
+
+pub fn await_updater_job(
+    jobs: &JobManager,
+    job_id: &str,
+    timeout: Duration,
+    progress_sink: Option<&ProgressSink>,
+) -> Result<Value, LauncherError> {
+    let job_id_typed = JobId::new(job_id.to_owned())
+        .map_err(|err| LauncherError::Update(err.message().to_owned()))?;
+    let deadline = Instant::now() + timeout;
+    let mut last_percent: Option<u32> = None;
+    loop {
+        let snap = jobs
+            .status(&job_id_typed)
+            .map_err(|err| LauncherError::Update(err.message().to_owned()))?;
+        let pct_bucket = (snap.progress.clamp(0.0, 1.0) * 100.0).round() as u32;
+        if let Some(sink) = progress_sink
+            && last_percent != Some(pct_bucket)
+        {
+            last_percent = Some(pct_bucket);
+            sink(UpdateProgressSnapshot {
+                job_id: 0,
+                phase: UpdateProgressPhase::Downloading,
+                progress: Some(snap.progress.clamp(0.0, 1.0)),
+                downloaded_bytes: 0,
+                total_bytes: None,
+                bytes_per_sec: 0,
+                stage_detail: snap.message.clone().unwrap_or_default(),
+                active_mirror_name: None,
+                active_source_count: None,
+                active_threads: None,
+            });
+        }
+        match snap.state {
+            JobState::Succeeded => return Ok(snap.result.unwrap_or(Value::Null)),
+            JobState::Failed => {
+                let msg = snap
+                    .error
+                    .map(|err| err.message().to_owned())
+                    .unwrap_or_else(|| "updater job failed".to_owned());
+                return Err(LauncherError::Update(msg));
+            }
+            JobState::Cancelled => {
+                return Err(LauncherError::Update("updater job cancelled".to_owned()));
+            }
+            JobState::Pending | JobState::Running => {
+                if Instant::now() >= deadline {
+                    let _ = jobs.cancel(&job_id_typed);
+                    return Err(LauncherError::Update(format!(
+                        "updater async job `{job_id}` timed out after {}ms",
+                        timeout.as_millis()
+                    )));
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LauncherSelfUpdateCheck {
+    pub update_available: bool,
+    pub current_version: String,
+    pub target_version: Option<String>,
+    pub detail: Value,
+}
+
 pub fn check_launcher_self_update(
     install_dir: &Path,
     config: &LauncherConfig,
     current_exe: &Path,
-) -> Result<Option<UpdateCheckSummary>, LauncherError> {
+) -> Result<Option<LauncherSelfUpdateCheck>, LauncherError> {
     if !config.launcher_update.enabled {
         return Ok(None);
     }
@@ -496,18 +639,40 @@ pub fn check_launcher_self_update(
         return Ok(None);
     }
 
-    let req = build_launcher_update_request(install_dir, config, current_exe)?;
-    let fetcher = build_fetcher()?;
-    let reporter = ThrottledProgressReporter::new(Arc::new(|_| {}));
-    let coord = UpdateCoordinator::new(reporter);
-    let summary = coord
-        .check_incremental_update(&fetcher, &req, None)
-        .map_err(|err| LauncherError::Update(err.to_string()))?;
-    if summary.update_available {
-        Ok(Some(summary))
+    let jobs = JobManager::with_defaults();
+    let provider = build_launcher_updater_provider(install_dir, current_exe, config, jobs.clone())?;
+    let ctx = InvocationContext::new(InvocationActor::Cli, "hub-self-update-check");
+    let invoked = provider
+        .invoke(CAPABILITY_UPDATE_CHECK, &ctx, json!({}))
+        .map_err(|err| LauncherError::Update(err.message().to_owned()))?;
+    let result = if let Some(job_id) = invoked.get("job_id").and_then(Value::as_str) {
+        await_updater_job(&jobs, job_id, Duration::from_secs(30), None)?
     } else {
-        Ok(None)
+        invoked
+    };
+    let status_val = provider
+        .invoke(CAPABILITY_UPDATE_STATUS, &ctx, json!({}))
+        .unwrap_or(Value::Null);
+    let update_available = result
+        .get("update_available")
+        .and_then(Value::as_bool)
+        .or_else(|| status_val.get("update_available").and_then(Value::as_bool))
+        .unwrap_or(false);
+    if !update_available {
+        return Ok(None);
     }
+    let target_version = result
+        .get("target_version")
+        .or_else(|| result.get("available_version"))
+        .or_else(|| status_val.get("available_version"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    Ok(Some(LauncherSelfUpdateCheck {
+        update_available: true,
+        current_version: LAUNCHER_VERSION.to_owned(),
+        target_version,
+        detail: result,
+    }))
 }
 
 pub fn install_or_update_game_with_profile(
@@ -622,7 +787,7 @@ pub fn apply_staged_resolved_game_update(
 
     if game.legacy_layout {
         let replaced_paths: Vec<PathBuf> = replacements.iter().map(|r| r.dest.clone()).collect();
-        let _ = sync_installer_receipt(
+        let _ = sync_legacy_installer_receipt(
             launcher_dir,
             Some(&report.target_version),
             &replaced_paths,
@@ -703,6 +868,60 @@ pub fn open_folder_in_file_manager(dir: &Path) -> Result<(), LauncherError> {
     Ok(())
 }
 
+fn sync_legacy_installer_receipt(
+    install_dir: &Path,
+    new_version: Option<&str>,
+    replaced_paths: &[PathBuf],
+    removed_paths: &[PathBuf],
+) -> std::io::Result<()> {
+    let receipt_path = install_dir.join(UNBOUND_INSTALLER_RECEIPT_FILENAME);
+    let raw = match fs::read_to_string(&receipt_path) {
+        Ok(content) => content,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    let mut doc: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+    if let Some(ver) = new_version
+        && let Some(obj) = doc.as_object_mut()
+    {
+        obj.insert("version".to_owned(), Value::String(ver.to_owned()));
+    }
+    let mut files: Vec<String> = doc
+        .get("installed_files")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    for rem in removed_paths {
+        if let Ok(rel) = rem.strip_prefix(install_dir) {
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            files.retain(|f| f != &rel_str);
+        }
+    }
+    for rep in replaced_paths {
+        if let Ok(rel) = rep.strip_prefix(install_dir) {
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            if !files.contains(&rel_str) {
+                files.push(rel_str);
+            }
+        }
+    }
+    if let Some(obj) = doc.as_object_mut() {
+        obj.insert(
+            "installed_files".to_owned(),
+            Value::Array(files.into_iter().map(Value::String).collect()),
+        );
+    }
+    if let Ok(serialized) = serde_json::to_string_pretty(&doc) {
+        fs::write(&receipt_path, serialized)?;
+    }
+    Ok(())
+}
+
 pub fn download_and_handoff_launcher_update(
     install_dir: &Path,
     config: &LauncherConfig,
@@ -714,26 +933,24 @@ pub fn download_and_handoff_launcher_update(
             "launcher_update is disabled; cannot self-update launcher".to_owned(),
         ));
     }
-    let req = build_launcher_update_request(install_dir, config, current_exe)?;
-    let fetcher = build_fetcher()?;
-    let reporter = ThrottledProgressReporter::new(progress_sink);
-    let coord = UpdateCoordinator::new(reporter);
-
-    let mut report = coord
-        .stage_incremental_update(&fetcher, &req, None)
-        .map_err(|err| LauncherError::Update(err.to_string()))?;
-
-    report.handoff.skip_installer_version_sync = true;
-    report
-        .handoff
-        .persist_atomic(&req.updates_dir)
-        .map_err(|err| LauncherError::Update(err.to_string()))?;
-
-    let launcher = SystemProcessLauncher;
-    commit_and_launch_updater(&report.handoff, &req.updates_dir, &launcher, None).map_err(
-        |err| LauncherError::Update(format!("failed to launch external updater helper: {err}")),
-    )?;
-
+    let jobs = JobManager::with_defaults();
+    let provider = build_launcher_updater_provider(install_dir, current_exe, config, jobs.clone())?;
+    let ctx = InvocationContext::new(InvocationActor::Cli, "hub-self-update-apply");
+    let invoked = provider
+        .invoke(
+            CAPABILITY_UPDATE_APPLY,
+            &ctx,
+            json!({ "launchUpdater": true }),
+        )
+        .map_err(|err| LauncherError::Update(err.message().to_owned()))?;
+    if let Some(job_id) = invoked.get("job_id").and_then(Value::as_str) {
+        let _ = await_updater_job(
+            &jobs,
+            job_id,
+            Duration::from_secs(600),
+            Some(&progress_sink),
+        )?;
+    }
     Ok(())
 }
 
@@ -956,7 +1173,6 @@ mod tests {
                 created_at_unix_secs: 1,
                 expires_at_unix_secs: 9_999_999_999,
                 requires_elevation: false,
-                skip_installer_version_sync: false,
             },
         };
 
@@ -1019,5 +1235,37 @@ mod tests {
                 version: "0.3.0".to_owned()
             }
         );
+    }
+
+    #[test]
+    fn updater_capability_provider_registers_and_handles_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let launcher_dir = dir.path().join("hub");
+        fs::create_dir_all(&launcher_dir).unwrap();
+        let current_exe = launcher_dir.join("unbound-engine-hub");
+        let cfg = LauncherConfig::default_standalone();
+
+        let jobs = JobManager::with_defaults();
+        let provider =
+            build_launcher_updater_provider(&launcher_dir, &current_exe, &cfg, jobs).unwrap();
+        let mut registrar = CapabilityRegistrar::new();
+        register_updater_capability_provider(&mut registrar, provider.clone());
+
+        let mut registry = unbound_app::capability::CapabilityRegistry::new();
+        provider.register(&mut registry).unwrap();
+        let caps: Vec<String> = registry
+            .list()
+            .into_iter()
+            .map(|c| c.name.clone())
+            .collect();
+        assert!(caps.iter().any(|c| c == CAPABILITY_UPDATE_CHECK));
+        assert!(caps.iter().any(|c| c == CAPABILITY_UPDATE_APPLY));
+        assert!(caps.iter().any(|c| c == CAPABILITY_UPDATE_STATUS));
+
+        let ctx = InvocationContext::new(InvocationActor::Cli, "test-status");
+        let status = provider
+            .invoke(CAPABILITY_UPDATE_STATUS, &ctx, json!({}))
+            .expect("update.status must succeed");
+        assert!(status.is_object());
     }
 }

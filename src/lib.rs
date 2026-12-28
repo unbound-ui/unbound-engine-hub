@@ -1,5 +1,6 @@
 pub mod catalog;
 pub mod config;
+pub mod demo_lifecycle;
 pub mod runner;
 #[cfg(feature = "gui")]
 pub mod settings;
@@ -186,7 +187,7 @@ fn run_headless_cli(
                 target_game_version: Some(game_summary.target_version.clone()),
                 min_launcher_version: Some(required_launcher_version.clone()),
                 download_bytes: Some(game_summary.delta.download_bytes),
-                release_notes: game_summary.release_notes.clone(),
+                release_notes: None,
                 detail: None,
             },
             FastCheckOutcome::GameUpdateAvailable { summary, .. } => CheckOnlyReport {
@@ -194,9 +195,9 @@ fn run_headless_cli(
                 current_game_version,
                 status: "game_update_available".to_owned(),
                 target_game_version: Some(summary.target_version.clone()),
-                min_launcher_version: summary.min_launcher_version.clone(),
+                min_launcher_version: None,
                 download_bytes: Some(summary.delta.download_bytes),
-                release_notes: summary.release_notes.clone(),
+                release_notes: None,
                 detail: None,
             },
         };
