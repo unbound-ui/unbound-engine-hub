@@ -36,6 +36,8 @@ const ANOMALY_MARKER_RE = /<!--\s*visual-anomaly:\s*([^\s>]+)\s*(?:\|\s*([^>]*?)
 
 const VALID_MODES = new Set(["single-board", "hub-and-boards"]);
 const VALID_STATUSES = new Set(["ok", "anomaly"]);
+const VALID_CARRIERS = new Set(["discussion", "issue"]);
+const DEFAULT_DISCUSSION_CATEGORY = "Visual Boards";
 
 function printUsage() {
   console.log(
@@ -49,7 +51,11 @@ function printUsage() {
       "  --repo <owner/repo>                 Target GitHub repo (auto-inferred if omitted)",
       "  --manifest <path>                   Visual manifest path (default: .github/visual-manifest.toml)",
       "  --board <id>                        Board ID from [[visual_boards]] (or 'default' in single-board mode)",
-      "  --issue <number>                    Explicit GitHub issue number override",
+      "  --carrier <discussion|issue>        Board carrier (default: manifest [visual_status].carrier or 'discussion')",
+      "  --discussion <number>               Explicit GitHub Discussion number override",
+      "  --discussion-category <name>        Preferred Discussion category name (default: 'Visual Boards', fallback: 'Show and tell'/'General')",
+      "  --issue <number>                    Explicit GitHub issue number override (implies --carrier issue)",
+      "  --migrate-issues-to-discussions     Migrate open visual-board issues to Discussions, close old issues, and sync regression tracker",
       "  --platforms <P1,P2,...>             Explicit platform labels (1+; default from manifest or Windows,Linux)",
       "  --lang <zh|en>                      Output punctuation language (auto-detected if omitted)",
       "  --live                              Enable live overwrite mode (default; does not require --qa-checked)",
@@ -106,7 +112,11 @@ function parseArgs(argv) {
     repo: "",
     manifest: ".github/visual-manifest.toml",
     board: "",
+    carrier: "",
+    discussion: null,
+    discussionCategory: "",
     issue: null,
+    migrateIssuesToDiscussions: false,
     platforms: null,
     lang: "",
     scene: "",
@@ -157,6 +167,10 @@ function parseArgs(argv) {
       options.syncRegressionIssue = true;
       continue;
     }
+    if (key === "--migrate-issues-to-discussions") {
+      options.migrateIssuesToDiscussions = true;
+      continue;
+    }
     const value = argv[i + 1];
     if (value === undefined || value.startsWith("--")) {
       throw new Error(`Missing value for option ${key}`);
@@ -171,6 +185,24 @@ function parseArgs(argv) {
         break;
       case "--board":
         options.board = value.trim();
+        break;
+      case "--carrier": {
+        const normalized = value.trim().toLowerCase();
+        if (!VALID_CARRIERS.has(normalized)) {
+          throw new Error(`Invalid --carrier value (expected 'discussion' or 'issue'): ${value}`);
+        }
+        options.carrier = normalized;
+        break;
+      }
+      case "--discussion": {
+        if (!/^\d+$/.test(value.trim()) || Number(value.trim()) <= 0) {
+          throw new Error(`Invalid --discussion number: ${value}`);
+        }
+        options.discussion = Number(value.trim());
+        break;
+      }
+      case "--discussion-category":
+        options.discussionCategory = value.trim();
         break;
       case "--issue": {
         if (!/^\d+$/.test(value.trim()) || Number(value.trim()) <= 0) {
@@ -269,21 +301,24 @@ function parseArgs(argv) {
   const hasScene = Boolean(options.scene);
   const hasSync = options.syncHub || options.syncRegressionIssue;
   const hasCiReport = Boolean(options.ciReport);
+  const hasMigrate = options.migrateIssuesToDiscussions;
   const checkOnly =
     options.checkFiles.length > 0 &&
     !options.board &&
     !options.issue &&
+    !options.discussion &&
     !hasReplace &&
     !hasScene &&
     !hasSync &&
-    !hasCiReport;
+    !hasCiReport &&
+    !hasMigrate;
   if (checkOnly) {
     return options;
   }
 
-  if (!hasReplace && !hasScene && !hasSync && !hasCiReport) {
+  if (!hasReplace && !hasScene && !hasSync && !hasCiReport && !hasMigrate) {
     throw new Error(
-      "Specify at least one --replace-*, --scene + --title, --sync-hub, --sync-regression-issue, --ci-report, or --check-file",
+      "Specify at least one --replace-*, --scene + --title, --sync-hub, --sync-regression-issue, --ci-report, --migrate-issues-to-discussions, or --check-file",
     );
   }
   if (hasScene && (!options.title || options.items.length === 0)) {
@@ -506,6 +541,9 @@ function parseManifest(manifestPath) {
     settleTimeoutMs: 8000,
   };
   const visualStatus = {
+    carrier: "discussion",
+    discussionCategory: DEFAULT_DISCUSSION_CATEGORY,
+    discussionNumber: null,
     issueTitle: "[Visual Status]",
     issueNumber: null,
     mode: "",
@@ -526,6 +564,7 @@ function parseManifest(manifestPath) {
       boards.set(currentBoard.id, {
         id: currentBoard.id,
         name: currentBoard.name || currentBoard.id,
+        discussionNumber: currentBoard.discussionNumber || null,
         issueNumber: currentBoard.issueNumber || null,
         watchPaths: currentBoard.watchPaths || [],
       });
@@ -598,7 +637,21 @@ function parseManifest(manifestPath) {
         if (m) capture.settleTimeoutMs = Number(m[1]);
       }
     } else if (currentSection === "visual_status") {
-      if (key === "issue_title") {
+      if (key === "carrier") {
+        const parsed = parseTomlString(val);
+        if (parsed === null || !VALID_CARRIERS.has(parsed.toLowerCase())) {
+          throw new Error(
+            `Invalid [visual_status].carrier in ${manifestPath} (expected 'discussion' or 'issue'): ${val}`,
+          );
+        }
+        visualStatus.carrier = parsed.toLowerCase();
+      } else if (key === "discussion_category") {
+        const parsed = parseTomlString(val);
+        if (parsed) visualStatus.discussionCategory = parsed;
+      } else if (key === "discussion_number") {
+        const m = val.match(/^(\d+)$/);
+        if (m && Number(m[1]) > 0) visualStatus.discussionNumber = Number(m[1]);
+      } else if (key === "issue_title") {
         const parsed = parseTomlString(val);
         if (parsed !== null) visualStatus.issueTitle = parsed;
       } else if (key === "mode") {
@@ -632,6 +685,9 @@ function parseManifest(manifestPath) {
       } else if (key === "name") {
         const parsed = parseTomlString(val);
         if (parsed) currentBoard.name = parsed;
+      } else if (key === "discussion_number") {
+        const m = val.match(/^(\d+)$/);
+        if (m && Number(m[1]) > 0) currentBoard.discussionNumber = Number(m[1]);
       } else if (key === "issue_number") {
         const m = val.match(/^(\d+)$/);
         if (m && Number(m[1]) > 0) currentBoard.issueNumber = Number(m[1]);
@@ -791,19 +847,235 @@ function findIssueByAnchor(issues, anchor) {
   return null;
 }
 
-function resolveTargetBoard(options, manifest, repo) {
+function closeIssue(repo, issueNumber, reason = "completed") {
+  execFileSync(
+    "gh",
+    ["issue", "close", String(issueNumber), "-R", repo, "--reason", reason],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+  );
+}
+
+function reopenIssue(repo, issueNumber) {
+  execFileSync(
+    "gh",
+    ["issue", "reopen", String(issueNumber), "-R", repo],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+  );
+}
+
+function commentOnIssue(repo, issueNumber, body) {
+  execFileSync(
+    "gh",
+    ["issue", "comment", String(issueNumber), "-R", repo, "--body", body],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+  );
+}
+
+function parseRepoOwnerName(repo) {
+  const parts = String(repo || "").split("/");
+  if (parts.length !== 2 || !parts[0] || !parts[1]) {
+    throw new Error(`Invalid GitHub repository slug (expected owner/repo): ${repo}`);
+  }
+  return { owner: parts[0], name: parts[1] };
+}
+
+function runGraphql(query, variables = {}) {
+  const args = ["api", "graphql", "-f", `query=${query}`];
+  for (const [key, val] of Object.entries(variables)) {
+    if (val === undefined || val === null) continue;
+    args.push("-f", `${key}=${String(val)}`);
+  }
+  const out = execFileSync("gh", args, {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+  const parsed = JSON.parse(out || "{}");
+  if (Array.isArray(parsed.errors) && parsed.errors.length > 0) {
+    throw new Error(`GitHub GraphQL error: ${parsed.errors.map((e) => e.message).join("; ")}`);
+  }
+  return parsed.data || {};
+}
+
+function fetchDiscussionsState(repo) {
+  const { owner, name } = parseRepoOwnerName(repo);
+  const query = `query($owner: String!, $name: String!, $cursor: String) {
+    repository(owner: $owner, name: $name) {
+      id
+      hasDiscussionsEnabled
+      discussionCategories(first: 25) {
+        nodes { id name slug }
+      }
+      discussions(first: 100, after: $cursor, orderBy: { field: UPDATED_AT, direction: DESC }) {
+        pageInfo { hasNextPage endCursor }
+        nodes { id number title body url closed category { id name } }
+      }
+    }
+  }`;
+
+  let repoId = "";
+  let hasDiscussionsEnabled = false;
+  let categories = [];
+  const discussions = [];
+  let cursor = null;
+
+  for (let page = 0; page < 5; page += 1) {
+    const vars = { owner, name };
+    if (cursor) vars.cursor = cursor;
+    const data = runGraphql(query, vars);
+    const r = data.repository;
+    if (!r) {
+      throw new Error(`Repository not found via GraphQL: ${repo}`);
+    }
+    repoId = r.id;
+    hasDiscussionsEnabled = Boolean(r.hasDiscussionsEnabled);
+    if (page === 0) {
+      categories = (r.discussionCategories && Array.isArray(r.discussionCategories.nodes))
+        ? r.discussionCategories.nodes
+        : [];
+    }
+    const conn = r.discussions;
+    if (conn && Array.isArray(conn.nodes)) {
+      for (const node of conn.nodes) {
+        if (node) discussions.push(node);
+      }
+    }
+    if (!conn || !conn.pageInfo || !conn.pageInfo.hasNextPage || !conn.pageInfo.endCursor) {
+      break;
+    }
+    cursor = conn.pageInfo.endCursor;
+  }
+
+  return { repoId, hasDiscussionsEnabled, categories, discussions };
+}
+
+function ensureDiscussionsEnabled(repo) {
+  let state = fetchDiscussionsState(repo);
+  if (state.hasDiscussionsEnabled) {
+    return state;
+  }
+  try {
+    execFileSync(
+      "gh",
+      ["api", "-X", "PATCH", `repos/${repo}`, "-F", "has_discussions=true"],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+    );
+  } catch (err) {
+    throw new Error(
+      `GitHub Discussions is disabled on ${repo} and could not be auto-enabled (enable it in Settings -> Features -> Discussions): ${err.message}`,
+    );
+  }
+  state = fetchDiscussionsState(repo);
+  if (!state.hasDiscussionsEnabled) {
+    throw new Error(`GitHub Discussions is still disabled on ${repo} after PATCH; enable it in repository Settings`);
+  }
+  return state;
+}
+
+function pickDiscussionCategory(categories, preferredName) {
+  if (!Array.isArray(categories) || categories.length === 0) {
+    throw new Error("No GitHub Discussion categories found on target repository");
+  }
+  const wanted = [preferredName, DEFAULT_DISCUSSION_CATEGORY, "Show and tell", "General"]
+    .map((s) => String(s || "").trim().toLowerCase())
+    .filter(Boolean);
+  for (const w of wanted) {
+    const found = categories.find(
+      (c) => c && (String(c.name || "").toLowerCase() === w || String(c.slug || "").toLowerCase() === w),
+    );
+    if (found) return found;
+  }
+  const nonPoll = categories.find((c) => c && String(c.name || "").toLowerCase() !== "polls");
+  return nonPoll || categories[0];
+}
+
+function createDiscussionWithAnchor(repoId, categoryId, title, body) {
+  const mutation = `mutation($repositoryId: ID!, $categoryId: ID!, $title: String!, $body: String!) {
+    createDiscussion(input: { repositoryId: $repositoryId, categoryId: $categoryId, title: $title, body: $body }) {
+      discussion { id number url title body }
+    }
+  }`;
+  const data = runGraphql(mutation, { repositoryId: repoId, categoryId, title, body });
+  const created = data.createDiscussion && data.createDiscussion.discussion;
+  if (!created || !created.id) {
+    throw new Error("Failed to create GitHub Discussion via GraphQL");
+  }
+  return created;
+}
+
+function updateDiscussionBody(discussionId, body, title) {
+  const mutation = title
+    ? `mutation($discussionId: ID!, $body: String!, $title: String!) {
+        updateDiscussion(input: { discussionId: $discussionId, body: $body, title: $title }) {
+          discussion { id number url }
+        }
+      }`
+    : `mutation($discussionId: ID!, $body: String!) {
+        updateDiscussion(input: { discussionId: $discussionId, body: $body }) {
+          discussion { id number url }
+        }
+      }`;
+  const vars = title ? { discussionId, body, title } : { discussionId, body };
+  const data = runGraphql(mutation, vars);
+  return (data.updateDiscussion && data.updateDiscussion.discussion) || null;
+}
+
+function findDiscussionByAnchor(discussions, anchor) {
+  for (const d of discussions) {
+    if (d && typeof d.body === "string" && d.body.includes(anchor)) {
+      return d;
+    }
+  }
+  return null;
+}
+
+function resolveCarrier(options, manifest) {
+  if (options.carrier) return options.carrier;
+  if (options.issue) return "issue";
+  if (options.discussion) return "discussion";
+  return (manifest && manifest.visualStatus && manifest.visualStatus.carrier) || "discussion";
+}
+
+function resolveTargetBoard(options, manifest, repo, discussionState = null) {
+  const carrier = resolveCarrier(options, manifest);
+  const prefix = (manifest && manifest.visualStatus.issueTitle) || "[Visual Status]";
+  const preferredCategory =
+    options.discussionCategory ||
+    (manifest && manifest.visualStatus.discussionCategory) ||
+    DEFAULT_DISCUSSION_CATEGORY;
+
+  if (options.discussion) {
+    const found =
+      discussionState && Array.isArray(discussionState.discussions)
+        ? discussionState.discussions.find((d) => d.number === options.discussion)
+        : null;
+    return {
+      carrier: "discussion",
+      id: options.board || `discussion-${options.discussion}`,
+      name: (found && found.title) || options.board || `Discussion #${options.discussion}`,
+      discussionNumber: options.discussion,
+      discussionId: (found && found.id) || null,
+      issueNumber: null,
+      url: (found && found.url) || (repo ? `https://github.com/${repo}/discussions/${options.discussion}` : ""),
+      autoCreated: false,
+      existingBody: found && typeof found.body === "string" ? found.body.replace(/\r\n/g, "\n") : null,
+    };
+  }
+
   if (options.issue) {
     return {
+      carrier: "issue",
       id: options.board || `issue-${options.issue}`,
       name: options.board || `Issue #${options.issue}`,
+      discussionNumber: null,
+      discussionId: null,
       issueNumber: options.issue,
+      url: repo ? `https://github.com/${repo}/issues/${options.issue}` : "",
       autoCreated: false,
       existingBody: null,
     };
   }
 
   const label = (manifest && manifest.visualStatus.label) || "visual-board";
-  const prefix = (manifest && manifest.visualStatus.issueTitle) || "[Visual Status]";
 
   if (options.board && options.board !== "default") {
     const board = manifest.boards.get(options.board);
@@ -812,18 +1084,83 @@ function resolveTargetBoard(options, manifest, repo) {
       const hint = available.length > 0 ? `available: ${available.join(", ")}` : "no [[visual_boards]] entries found";
       throw new Error(`Board '${options.board}' not found in ${options.manifest} (${hint})`);
     }
-    if (board.issueNumber) {
-      return { ...board, autoCreated: false, existingBody: null };
-    }
     const anchor = makeBoardAnchor(board.id);
+
+    if (carrier === "discussion") {
+      if (repo) {
+        const state = discussionState || (options.dryRun ? fetchDiscussionsState(repo) : ensureDiscussionsEnabled(repo));
+        const byNum = board.discussionNumber
+          ? state.discussions.find((d) => d.number === board.discussionNumber)
+          : null;
+        const found = byNum || findDiscussionByAnchor(state.discussions, anchor);
+        if (found) {
+          return {
+            carrier: "discussion",
+            id: board.id,
+            name: board.name,
+            discussionNumber: found.number,
+            discussionId: found.id,
+            issueNumber: null,
+            url: found.url || `https://github.com/${repo}/discussions/${found.number}`,
+            autoCreated: false,
+            existingBody: (found.body || "").replace(/\r\n/g, "\n"),
+          };
+        }
+        if (!options.dryRun) {
+          const cat = pickDiscussionCategory(state.categories, preferredCategory);
+          const title = `${prefix} ${board.name}`;
+          const initBody = `${anchor}\n\n# ${board.name}\n`;
+          const created = createDiscussionWithAnchor(state.repoId, cat.id, title, initBody);
+          state.discussions.unshift(created);
+          return {
+            carrier: "discussion",
+            id: board.id,
+            name: board.name,
+            discussionNumber: created.number,
+            discussionId: created.id,
+            issueNumber: null,
+            url: created.url || `https://github.com/${repo}/discussions/${created.number}`,
+            autoCreated: true,
+            existingBody: initBody,
+          };
+        }
+      }
+      return {
+        carrier: "discussion",
+        id: board.id,
+        name: board.name,
+        discussionNumber: board.discussionNumber || null,
+        discussionId: null,
+        issueNumber: null,
+        url: "",
+        autoCreated: !board.discussionNumber,
+        existingBody: `${anchor}\n\n# ${board.name}\n`,
+      };
+    }
+
+    if (board.issueNumber) {
+      return {
+        carrier: "issue",
+        ...board,
+        discussionNumber: null,
+        discussionId: null,
+        url: repo ? `https://github.com/${repo}/issues/${board.issueNumber}` : "",
+        autoCreated: false,
+        existingBody: null,
+      };
+    }
     if (repo) {
       const issues = listLabeledIssues(repo, label);
       const found = findIssueByAnchor(issues, anchor);
       if (found) {
         return {
+          carrier: "issue",
           id: board.id,
           name: board.name,
+          discussionNumber: null,
+          discussionId: null,
           issueNumber: found.number,
+          url: `https://github.com/${repo}/issues/${found.number}`,
           autoCreated: false,
           existingBody: found.body.replace(/\r\n/g, "\n"),
         };
@@ -833,18 +1170,26 @@ function resolveTargetBoard(options, manifest, repo) {
         const initBody = `${anchor}\n\n# ${board.name}\n`;
         const created = createIssueWithAnchor(repo, title, label, initBody);
         return {
+          carrier: "issue",
           id: board.id,
           name: board.name,
+          discussionNumber: null,
+          discussionId: null,
           issueNumber: created.number,
+          url: created.url,
           autoCreated: true,
           existingBody: initBody,
         };
       }
     }
     return {
+      carrier: "issue",
       id: board.id,
       name: board.name,
+      discussionNumber: null,
+      discussionId: null,
       issueNumber: null,
+      url: "",
       autoCreated: true,
       existingBody: `${anchor}\n\n# ${board.name}\n`,
     };
@@ -853,29 +1198,89 @@ function resolveTargetBoard(options, manifest, repo) {
   if (manifest.mode === "hub-and-boards") {
     const available = Array.from(manifest.boards.keys()).join(", ");
     throw new Error(
-      `hub-and-boards mode requires --board <id> (available: ${available || "none"}) or --issue <num>; do not post media to the hub overview issue`,
+      `hub-and-boards mode requires --board <id> (available: ${available || "none"}), --discussion <num>, or --issue <num>; do not post media to the hub overview`,
     );
+  }
+
+  const anchor = makeBoardAnchor("default");
+
+  if (carrier === "discussion") {
+    if (repo) {
+      const state = discussionState || (options.dryRun ? fetchDiscussionsState(repo) : ensureDiscussionsEnabled(repo));
+      const byNum = manifest.visualStatus.discussionNumber
+        ? state.discussions.find((d) => d.number === manifest.visualStatus.discussionNumber)
+        : null;
+      const found = byNum || findDiscussionByAnchor(state.discussions, anchor);
+      if (found) {
+        return {
+          carrier: "discussion",
+          id: "default",
+          name: prefix,
+          discussionNumber: found.number,
+          discussionId: found.id,
+          issueNumber: null,
+          url: found.url || `https://github.com/${repo}/discussions/${found.number}`,
+          autoCreated: false,
+          existingBody: (found.body || "").replace(/\r\n/g, "\n"),
+        };
+      }
+      if (!options.dryRun) {
+        const cat = pickDiscussionCategory(state.categories, preferredCategory);
+        const initBody = `${anchor}\n\n# ${prefix}\n`;
+        const created = createDiscussionWithAnchor(state.repoId, cat.id, prefix, initBody);
+        state.discussions.unshift(created);
+        return {
+          carrier: "discussion",
+          id: "default",
+          name: prefix,
+          discussionNumber: created.number,
+          discussionId: created.id,
+          issueNumber: null,
+          url: created.url || `https://github.com/${repo}/discussions/${created.number}`,
+          autoCreated: true,
+          existingBody: initBody,
+        };
+      }
+    }
+    return {
+      carrier: "discussion",
+      id: "default",
+      name: prefix,
+      discussionNumber: manifest.visualStatus.discussionNumber || null,
+      discussionId: null,
+      issueNumber: null,
+      url: "",
+      autoCreated: !manifest.visualStatus.discussionNumber,
+      existingBody: `${anchor}\n\n# ${prefix}\n`,
+    };
   }
 
   if (manifest.visualStatus.issueNumber) {
     return {
+      carrier: "issue",
       id: "default",
       name: prefix,
+      discussionNumber: null,
+      discussionId: null,
       issueNumber: manifest.visualStatus.issueNumber,
+      url: repo ? `https://github.com/${repo}/issues/${manifest.visualStatus.issueNumber}` : "",
       autoCreated: false,
       existingBody: null,
     };
   }
 
-  const anchor = makeBoardAnchor("default");
   if (repo) {
     const issues = listLabeledIssues(repo, label);
     const found = findIssueByAnchor(issues, anchor);
     if (found) {
       return {
+        carrier: "issue",
         id: "default",
         name: prefix,
+        discussionNumber: null,
+        discussionId: null,
         issueNumber: found.number,
+        url: `https://github.com/${repo}/issues/${found.number}`,
         autoCreated: false,
         existingBody: found.body.replace(/\r\n/g, "\n"),
       };
@@ -884,9 +1289,13 @@ function resolveTargetBoard(options, manifest, repo) {
       const initBody = `${anchor}\n\n# ${prefix}\n`;
       const created = createIssueWithAnchor(repo, prefix, label, initBody);
       return {
+        carrier: "issue",
         id: "default",
         name: prefix,
+        discussionNumber: null,
+        discussionId: null,
         issueNumber: created.number,
+        url: created.url,
         autoCreated: true,
         existingBody: initBody,
       };
@@ -894,7 +1303,7 @@ function resolveTargetBoard(options, manifest, repo) {
   }
 
   throw new Error(
-    `single-board mode requires [visual_status].issue_number in ${options.manifest}, an existing issue with '${anchor}', or explicit --issue <num>`,
+    `single-board issue mode requires [visual_status].issue_number in ${options.manifest}, an existing issue with '${anchor}', or explicit --issue <num>`,
   );
 }
 
@@ -1297,7 +1706,17 @@ function upsertSceneBlock(body, sceneId, block) {
   return body.trimEnd() + "\n\n" + block + "\n";
 }
 
-function buildHubBody(manifest, repo, boardIssues, lang) {
+function formatBoardUrl(repo, item, carrier) {
+  if (item && typeof item.url === "string" && item.url.trim()) {
+    return item.url.trim();
+  }
+  const num = item && (item.discussionNumber || item.number);
+  if (!num) return "_pending_";
+  const seg = carrier === "issue" ? "issues" : "discussions";
+  return `https://github.com/${repo}/${seg}/${num}`;
+}
+
+function buildHubBody(manifest, repo, boardItems, lang, carrier = "discussion") {
   const title = manifest.visualStatus.issueTitle || "[Visual Status]";
   const lines = [HUB_ANCHOR, "", `# ${title}`, ""];
   if (lang === "zh") {
@@ -1308,12 +1727,13 @@ function buildHubBody(manifest, repo, boardIssues, lang) {
 
   let totalAnomalies = 0;
   for (const board of manifest.boards.values()) {
-    const matched = boardIssues.find(
+    const matched = boardItems.find(
       (i) =>
-        (board.issueNumber && i.number === board.issueNumber) ||
+        (carrier === "discussion" && board.discussionNumber && i.number === board.discussionNumber) ||
+        (carrier === "issue" && board.issueNumber && i.number === board.issueNumber) ||
         (typeof i.body === "string" && i.body.includes(makeBoardAnchor(board.id))),
     );
-    const url = matched ? `https://github.com/${repo}/issues/${matched.number}` : "_pending_";
+    const url = matched ? formatBoardUrl(repo, matched, carrier) : "_pending_";
     const anomalyCount = matched && typeof matched.body === "string" ? parseAnomaliesFromBody(matched.body).length : 0;
     totalAnomalies += anomalyCount;
     const badge = anomalyCount > 0 ? `${WARNING_EMOJI} ${anomalyCount}` : "0";
@@ -1329,16 +1749,17 @@ function buildHubBody(manifest, repo, boardIssues, lang) {
   return lines.join("\n") + "\n";
 }
 
-function buildRegressionBody(manifest, repo, boardIssues, lang) {
+function buildRegressionReport(manifest, repo, boardItems, lang, carrier = "discussion") {
   const title = manifest.visualStatus.regressionIssueTitle || "[Visual Regression]";
   const rows = [];
-  for (const issue of boardIssues) {
-    if (!issue || typeof issue.body !== "string") continue;
-    const anomalies = parseAnomaliesFromBody(issue.body);
+  for (const item of boardItems) {
+    if (!item || typeof item.body !== "string") continue;
+    if (item.body.includes(HUB_ANCHOR)) continue;
+    const anomalies = parseAnomaliesFromBody(item.body);
     if (anomalies.length === 0) continue;
-    const url = `https://github.com/${repo}/issues/${issue.number}`;
+    const url = formatBoardUrl(repo, item, carrier);
     for (const a of anomalies) {
-      rows.push(`| ${issue.title || `#${issue.number}`} | ${url} | \`${a.key}\` | ${a.reason || "-"} |`);
+      rows.push(`| ${item.title || `#${item.number}`} | ${url} | \`${a.key}\` | ${a.reason || "-"} |`);
     }
   }
 
@@ -1349,7 +1770,7 @@ function buildRegressionBody(manifest, repo, boardIssues, lang) {
         ? "\u5F53\u524D\u65E0\u6D3B\u8DC3\u89C6\u89C9\u5F02\u5E38\u3002"
         : "No active visual anomalies detected.",
     );
-    return lines.join("\n") + "\n";
+    return { body: lines.join("\n") + "\n", anomalyCount: 0 };
   }
 
   if (lang === "zh") {
@@ -1358,7 +1779,302 @@ function buildRegressionBody(manifest, repo, boardIssues, lang) {
     lines.push("| Board | Link | Item | Reason |", "| :--- | :--- | :--- | :--- |");
   }
   lines.push(...rows, "");
-  return lines.join("\n");
+  return { body: lines.join("\n"), anomalyCount: rows.length };
+}
+
+function syncHubBoard(options, manifest, repo, boardItems, lang, carrier, discussionState) {
+  const hubBody = buildHubBody(manifest, repo, boardItems, lang, carrier);
+  const preferredCategory =
+    options.discussionCategory ||
+    (manifest && manifest.visualStatus.discussionCategory) ||
+    DEFAULT_DISCUSSION_CATEGORY;
+
+  if (carrier === "discussion") {
+    let hubDisc = null;
+    if (discussionState && Array.isArray(discussionState.discussions)) {
+      if (manifest.visualStatus.discussionNumber) {
+        hubDisc = discussionState.discussions.find((d) => d.number === manifest.visualStatus.discussionNumber) || null;
+      }
+      if (!hubDisc) {
+        hubDisc = findDiscussionByAnchor(discussionState.discussions, HUB_ANCHOR);
+      }
+    }
+    if (options.dryRun) {
+      console.log(`[dry-run] Hub discussion (${hubDisc ? `#${hubDisc.number}` : "new"}):`);
+      console.log(hubBody);
+      return hubDisc;
+    }
+    if (hubDisc) {
+      updateDiscussionBody(hubDisc.id, hubBody);
+      console.log(`Updated visual hub discussion #${hubDisc.number} in ${repo}`);
+      return { ...hubDisc, body: hubBody };
+    }
+    const cat = pickDiscussionCategory(discussionState.categories, preferredCategory);
+    const created = createDiscussionWithAnchor(
+      discussionState.repoId,
+      cat.id,
+      manifest.visualStatus.issueTitle || "[Visual Status]",
+      hubBody,
+    );
+    discussionState.discussions.unshift(created);
+    console.log(`Created visual hub discussion #${created.number} in ${repo}`);
+    return created;
+  }
+
+  let hubIssueNum = manifest.visualStatus.issueNumber;
+  if (!hubIssueNum && !options.dryRun) {
+    const foundHub = findIssueByAnchor(boardItems, HUB_ANCHOR);
+    if (foundHub) hubIssueNum = foundHub.number;
+  }
+  if (options.dryRun) {
+    console.log(`[dry-run] Hub overview (${hubIssueNum ? `#${hubIssueNum}` : "new"}):`);
+    console.log(hubBody);
+    return null;
+  }
+  if (hubIssueNum) {
+    execFileSync("gh", ["issue", "edit", String(hubIssueNum), "-R", repo, "--body", hubBody], {
+      encoding: "utf8",
+    });
+    console.log(`Updated visual hub #${hubIssueNum} in ${repo}`);
+    return { number: hubIssueNum, body: hubBody };
+  }
+  const created = createIssueWithAnchor(
+    repo,
+    manifest.visualStatus.issueTitle || "[Visual Status]",
+    manifest.visualStatus.label || "visual-board",
+    hubBody,
+  );
+  console.log(`Created visual hub #${created.number} in ${repo}`);
+  return created;
+}
+
+function syncRegressionTracker(options, manifest, repo, boardItems, lang, carrier) {
+  const regLabel = manifest.visualStatus.regressionLabel || "visual-regression";
+  const { body: regBody, anomalyCount } = buildRegressionReport(manifest, repo, boardItems, lang, carrier);
+  let regIssueNum = manifest.visualStatus.regressionIssueNumber;
+  let existingReg = null;
+  if (!options.dryRun) {
+    const regIssues = listLabeledIssues(repo, regLabel);
+    if (regIssueNum) {
+      existingReg = regIssues.find((i) => i.number === regIssueNum) || null;
+    }
+    if (!existingReg) {
+      existingReg = findIssueByAnchor(regIssues, REGRESSION_ANCHOR);
+      if (existingReg) regIssueNum = existingReg.number;
+    }
+  }
+
+  if (options.dryRun) {
+    const action =
+      anomalyCount === 0
+        ? regIssueNum
+          ? `close #${regIssueNum}`
+          : "skip (0 anomalies)"
+        : regIssueNum
+          ? `update/reopen #${regIssueNum}`
+          : "create";
+    console.log(`[dry-run] Regression tracker (${action}, anomalies=${anomalyCount}):`);
+    console.log(regBody);
+    return;
+  }
+
+  if (anomalyCount === 0) {
+    if (!regIssueNum) {
+      console.log(`No active visual anomalies in ${repo}; skipping regression tracker issue creation.`);
+      return;
+    }
+    const isClosed = existingReg && String(existingReg.state || "").toUpperCase() === "CLOSED";
+    execFileSync("gh", ["issue", "edit", String(regIssueNum), "-R", repo, "--body", regBody], {
+      encoding: "utf8",
+    });
+    if (!isClosed) {
+      closeIssue(repo, regIssueNum, "completed");
+      console.log(`Closed visual regression tracker #${regIssueNum} in ${repo} (0 active anomalies)`);
+    } else {
+      console.log(`Kept visual regression tracker #${regIssueNum} closed in ${repo} (0 active anomalies)`);
+    }
+    return;
+  }
+
+  if (regIssueNum) {
+    const isClosed = existingReg && String(existingReg.state || "").toUpperCase() === "CLOSED";
+    if (isClosed) {
+      reopenIssue(repo, regIssueNum);
+    }
+    execFileSync("gh", ["issue", "edit", String(regIssueNum), "-R", repo, "--body", regBody], {
+      encoding: "utf8",
+    });
+    console.log(
+      `${isClosed ? "Reopened and updated" : "Updated"} visual regression tracker #${regIssueNum} in ${repo} [anomalies=${anomalyCount}]`,
+    );
+  } else {
+    const created = createIssueWithAnchor(
+      repo,
+      manifest.visualStatus.regressionIssueTitle || "[Visual Regression]",
+      regLabel,
+      regBody,
+    );
+    console.log(`Created visual regression tracker #${created.number} in ${repo} [anomalies=${anomalyCount}]`);
+  }
+}
+
+function listOpenIssuesAll(repo) {
+  try {
+    const out = execFileSync(
+      "gh",
+      [
+        "issue",
+        "list",
+        "-R",
+        repo,
+        "--state",
+        "open",
+        "--limit",
+        "100",
+        "--json",
+        "number,title,body,url,state,labels",
+      ],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+    ).trim();
+    if (!out) return [];
+    const parsed = JSON.parse(out);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function isLegacyVisualBoardIssue(issue, boardLabel) {
+  if (!issue || typeof issue !== "object") return false;
+  const body = typeof issue.body === "string" ? issue.body : "";
+  const title = typeof issue.title === "string" ? issue.title : "";
+  const labels = Array.isArray(issue.labels)
+    ? issue.labels.map((l) => (typeof l === "string" ? l : String((l && l.name) || ""))).filter(Boolean)
+    : [];
+  if (body.includes(REGRESSION_ANCHOR) || labels.includes("visual-regression")) {
+    return false;
+  }
+  if (labels.includes(boardLabel) || labels.includes("visual-board")) {
+    return true;
+  }
+  if (body.includes(BOARD_ANCHOR_PREFIX) || body.includes(HUB_ANCHOR)) {
+    return true;
+  }
+  return /^\[Visual (?:Status|Board)\]/i.test(title);
+}
+
+function isLegacyHubIssue(issue, manifest) {
+  const body = typeof issue.body === "string" ? issue.body : "";
+  const title = typeof issue.title === "string" ? issue.title : "";
+  if (body.includes(HUB_ANCHOR)) return true;
+  if (manifest && manifest.visualStatus && manifest.visualStatus.issueNumber === issue.number && manifest.mode === "hub-and-boards") {
+    return true;
+  }
+  return !body.includes(BOARD_ANCHOR_PREFIX) && /^\[Visual Status\]\s*$/i.test(title.trim());
+}
+
+function extractAnchorFromBody(body) {
+  const m = String(body || "").match(/<!--\s*visual-board-id:\s*([^\s>]+)\s*-->/i);
+  return m ? m[1].trim() : "";
+}
+
+function rewriteMigratedIssueLinks(body, repo, urlMap) {
+  let next = String(body || "");
+  for (const [oldNum, newUrl] of urlMap.entries()) {
+    const fullUrlRe = new RegExp(`https://github\\.com/${escapeRegExp(repo)}/issues/${oldNum}(?![0-9])`, "gi");
+    next = next.replace(fullUrlRe, newUrl);
+  }
+  return next;
+}
+
+function runMigrateIssuesToDiscussions(options, manifest) {
+  const repo = resolveRepo(options.repo);
+  const boardLabel = (manifest && manifest.visualStatus.label) || "visual-board";
+  const preferredCategory =
+    options.discussionCategory ||
+    (manifest && manifest.visualStatus.discussionCategory) ||
+    DEFAULT_DISCUSSION_CATEGORY;
+
+  const openIssues = listOpenIssuesAll(repo);
+  const visualBoardIssues = openIssues.filter((i) => isLegacyVisualBoardIssue(i, boardLabel));
+
+  if (options.dryRun) {
+    console.log(`[dry-run] Found ${visualBoardIssues.length} open visual-board issue(s) in ${repo} to migrate to Discussions.`);
+    for (const iss of visualBoardIssues) {
+      const kind = isLegacyHubIssue(iss, manifest) ? "HUB" : "BOARD";
+      console.log(`  - #${iss.number} [${kind}] ${iss.title}`);
+    }
+    return;
+  }
+
+  const discussionState = ensureDiscussionsEnabled(repo);
+  const cat = pickDiscussionCategory(discussionState.categories, preferredCategory);
+
+  const hubIssues = [];
+  const leafBoardIssues = [];
+  for (const iss of visualBoardIssues) {
+    if (isLegacyHubIssue(iss, manifest)) {
+      hubIssues.push(iss);
+    } else {
+      leafBoardIssues.push(iss);
+    }
+  }
+
+  const migratedUrlByOldIssue = new Map();
+  const migrateOne = (iss, isHub) => {
+    let body = (iss.body || "").replace(/\r\n/g, "\n");
+    body = rewriteMigratedIssueLinks(body, repo, migratedUrlByOldIssue);
+
+    let anchor = "";
+    if (isHub) {
+      anchor = HUB_ANCHOR;
+      if (!body.includes(HUB_ANCHOR)) {
+        body = `${HUB_ANCHOR}\n\n${body.trimStart()}`;
+      }
+    } else {
+      const existingId = extractAnchorFromBody(body);
+      const inferredId = existingId || `legacy-issue-${iss.number}`;
+      anchor = makeBoardAnchor(inferredId);
+      if (!existingId) {
+        body = `${anchor}\n\n${body.trimStart()}`;
+      }
+    }
+
+    let target = findDiscussionByAnchor(discussionState.discussions, anchor);
+    if (!target) {
+      target = discussionState.discussions.find((d) => d && d.title === iss.title) || null;
+    }
+
+    if (target) {
+      updateDiscussionBody(target.id, body, iss.title);
+      target.body = body;
+      target.title = iss.title;
+      console.log(`Migrated issue #${iss.number} -> existing discussion #${target.number} (${target.url})`);
+    } else {
+      target = createDiscussionWithAnchor(discussionState.repoId, cat.id, iss.title, body);
+      discussionState.discussions.unshift(target);
+      console.log(`Migrated issue #${iss.number} -> new discussion #${target.number} (${target.url})`);
+    }
+
+    migratedUrlByOldIssue.set(iss.number, target.url || `https://github.com/${repo}/discussions/${target.number}`);
+    commentOnIssue(
+      repo,
+      iss.number,
+      `Migrated persistent visual board to GitHub Discussions: ${target.url}\n\nClosing this legacy visual-board issue to keep the Issues tab focused on actionable work.`,
+    );
+    closeIssue(repo, iss.number, "not planned");
+    return target;
+  };
+
+  for (const iss of leafBoardIssues) {
+    migrateOne(iss, false);
+  }
+  for (const iss of hubIssues) {
+    migrateOne(iss, true);
+  }
+
+  const lang = options.lang || (discussionState.discussions.some((d) => HAN_RE.test(d.body || "")) ? "zh" : "en");
+  syncRegressionTracker(options, manifest, repo, discussionState.discussions, lang, "discussion");
 }
 
 function safeLoadManifest(manifestPath) {
@@ -1372,6 +2088,9 @@ function safeLoadManifest(manifestPath) {
         capture: {},
         mode: "single-board",
         visualStatus: {
+          carrier: "discussion",
+          discussionCategory: DEFAULT_DISCUSSION_CATEGORY,
+          discussionNumber: null,
           issueTitle: "[Visual Status]",
           issueNumber: null,
           mode: "single-board",
@@ -1668,6 +2387,14 @@ function runCiReportSync(options, initialManifest) {
     ? "dry-run/repo"
     : resolveRepo(options.repo || payload.repo || "");
 
+  const carrier = resolveCarrier(options, manifest);
+  const preferredCategory =
+    options.discussionCategory ||
+    (manifest && manifest.visualStatus.discussionCategory) ||
+    DEFAULT_DISCUSSION_CATEGORY;
+  const discussionState =
+    carrier === "discussion" && !options.dryRun ? ensureDiscussionsEnabled(repo) : null;
+
   const grouped = new Map();
   for (const r of reports) {
     if (!r || typeof r !== "object") continue;
@@ -1689,54 +2416,108 @@ function runCiReportSync(options, initialManifest) {
       ...options,
       board: manifest.mode === "single-board" ? "" : group.boardId,
       issue: null,
+      discussion: null,
     };
     const manifestBoard = manifest.boards.get(group.boardId);
     const target =
       !manifestBoard && manifest.mode === "hub-and-boards"
         ? {
+            carrier,
             id: group.boardId,
             name: group.boardName,
+            discussionNumber: null,
+            discussionId: null,
             issueNumber: null,
+            url: "",
             autoCreated: true,
             existingBody: `${makeBoardAnchor(group.boardId)}\n\n# ${group.boardName}\n`,
           }
-        : resolveTargetBoard(boardOptions, manifest, options.dryRun ? "" : repo);
+        : resolveTargetBoard(boardOptions, manifest, options.dryRun ? "" : repo, discussionState);
 
     let resolvedTarget = target;
     if (!manifestBoard && manifest.mode === "hub-and-boards" && !options.dryRun) {
-      const label = manifest.visualStatus.label || "visual-board";
       const prefix = manifest.visualStatus.issueTitle || "[Visual Status]";
       const anchor = makeBoardAnchor(group.boardId);
-      const issues = listLabeledIssues(repo, label);
-      const found = findIssueByAnchor(issues, anchor);
-      if (found) {
-        resolvedTarget = {
-          id: group.boardId,
-          name: group.boardName,
-          issueNumber: found.number,
-          autoCreated: false,
-          existingBody: found.body.replace(/\r\n/g, "\n"),
-        };
+      if (carrier === "discussion") {
+        const found = findDiscussionByAnchor(discussionState.discussions, anchor);
+        if (found) {
+          resolvedTarget = {
+            carrier: "discussion",
+            id: group.boardId,
+            name: group.boardName,
+            discussionNumber: found.number,
+            discussionId: found.id,
+            issueNumber: null,
+            url: found.url || `https://github.com/${repo}/discussions/${found.number}`,
+            autoCreated: false,
+            existingBody: (found.body || "").replace(/\r\n/g, "\n"),
+          };
+        } else {
+          const cat = pickDiscussionCategory(discussionState.categories, preferredCategory);
+          const initBody = `${anchor}\n\n# ${group.boardName}\n`;
+          const created = createDiscussionWithAnchor(
+            discussionState.repoId,
+            cat.id,
+            `${prefix} ${group.boardName}`,
+            initBody,
+          );
+          discussionState.discussions.unshift(created);
+          resolvedTarget = {
+            carrier: "discussion",
+            id: group.boardId,
+            name: group.boardName,
+            discussionNumber: created.number,
+            discussionId: created.id,
+            issueNumber: null,
+            url: created.url || `https://github.com/${repo}/discussions/${created.number}`,
+            autoCreated: true,
+            existingBody: initBody,
+          };
+        }
       } else {
-        const initBody = `${anchor}\n\n# ${group.boardName}\n`;
-        const created = createIssueWithAnchor(repo, `${prefix} ${group.boardName}`, label, initBody);
-        resolvedTarget = {
-          id: group.boardId,
-          name: group.boardName,
-          issueNumber: created.number,
-          autoCreated: true,
-          existingBody: initBody,
-        };
+        const label = manifest.visualStatus.label || "visual-board";
+        const issues = listLabeledIssues(repo, label);
+        const found = findIssueByAnchor(issues, anchor);
+        if (found) {
+          resolvedTarget = {
+            carrier: "issue",
+            id: group.boardId,
+            name: group.boardName,
+            discussionNumber: null,
+            discussionId: null,
+            issueNumber: found.number,
+            url: `https://github.com/${repo}/issues/${found.number}`,
+            autoCreated: false,
+            existingBody: found.body.replace(/\r\n/g, "\n"),
+          };
+        } else {
+          const initBody = `${anchor}\n\n# ${group.boardName}\n`;
+          const created = createIssueWithAnchor(repo, `${prefix} ${group.boardName}`, label, initBody);
+          resolvedTarget = {
+            carrier: "issue",
+            id: group.boardId,
+            name: group.boardName,
+            discussionNumber: null,
+            discussionId: null,
+            issueNumber: created.number,
+            url: created.url,
+            autoCreated: true,
+            existingBody: initBody,
+          };
+        }
       }
     }
 
     let body = resolvedTarget.existingBody;
-    if (body === null) {
+    if (body === null && resolvedTarget.carrier === "issue") {
       body = execFileSync(
         "gh",
         ["issue", "view", String(resolvedTarget.issueNumber), "-R", repo, "--json", "body", "-q", ".body"],
         { encoding: "utf8" },
       ).replace(/\r\n/g, "\n");
+    }
+    if (body === null) {
+      body = "";
     }
 
     const lang = detectLanguage(options, body || group.boardName);
@@ -1753,12 +2534,16 @@ function runCiReportSync(options, initialManifest) {
     validateNoDuplicateAssetUrls(body);
 
     const anomalyCount = parseAnomaliesFromBody(body).length;
+    const targetNum = resolvedTarget.carrier === "discussion" ? resolvedTarget.discussionNumber : resolvedTarget.issueNumber;
     if (options.dryRun) {
-      const idDisplay = resolvedTarget.issueNumber
-        ? `#${resolvedTarget.issueNumber}`
-        : `new (${makeBoardAnchor(resolvedTarget.id)})`;
-      console.log(`[dry-run] CI board ${idDisplay} (${resolvedTarget.id}) [anomalies=${anomalyCount}]:`);
+      const idDisplay = targetNum ? `#${targetNum}` : `new (${makeBoardAnchor(resolvedTarget.id)})`;
+      console.log(`[dry-run] CI board (${resolvedTarget.carrier}) ${idDisplay} (${resolvedTarget.id}) [anomalies=${anomalyCount}]:`);
       console.log(body);
+    } else if (resolvedTarget.carrier === "discussion") {
+      updateDiscussionBody(resolvedTarget.discussionId, body);
+      console.log(
+        `Updated visual board discussion #${resolvedTarget.discussionNumber} (${resolvedTarget.id}) in ${repo} [anomalies=${anomalyCount}]`,
+      );
     } else {
       execFileSync(
         "gh",
@@ -1772,78 +2557,37 @@ function runCiReportSync(options, initialManifest) {
 
     updatedBoards.push({
       id: resolvedTarget.id,
-      number: resolvedTarget.issueNumber || 0,
+      number: targetNum || 0,
+      discussionNumber: resolvedTarget.discussionNumber || 0,
+      url: resolvedTarget.url || "",
       title: resolvedTarget.name,
       body,
     });
   }
 
   const boardLabel = manifest.visualStatus.label || "visual-board";
-  const boardIssues = options.dryRun ? [] : listLabeledIssues(repo, boardLabel);
+  const boardItems = options.dryRun
+    ? []
+    : carrier === "discussion"
+      ? [...discussionState.discussions]
+      : listLabeledIssues(repo, boardLabel);
   for (const upd of updatedBoards) {
-    const idx = boardIssues.findIndex(
+    const idx = boardItems.findIndex(
       (i) => (upd.number && i.number === upd.number) || (i.body && i.body.includes(makeBoardAnchor(upd.id))),
     );
     if (idx !== -1) {
-      boardIssues[idx] = { ...boardIssues[idx], body: upd.body };
+      boardItems[idx] = { ...boardItems[idx], body: upd.body, url: upd.url || boardItems[idx].url };
     } else {
-      boardIssues.push(upd);
+      boardItems.push(upd);
     }
   }
 
-  const lang = options.lang || (boardIssues.some((i) => HAN_RE.test(i.body || "")) ? "zh" : "en");
+  const lang = options.lang || (boardItems.some((i) => HAN_RE.test(i.body || "")) ? "zh" : "en");
   const shouldSyncHub = options.syncHub || manifest.mode === "hub-and-boards" || manifest.boards.size > 0;
   if (shouldSyncHub) {
-    const hubBody = buildHubBody(manifest, repo, boardIssues, lang);
-    let hubIssueNum = manifest.visualStatus.issueNumber;
-    if (!hubIssueNum && !options.dryRun) {
-      const foundHub = findIssueByAnchor(boardIssues, HUB_ANCHOR);
-      if (foundHub) hubIssueNum = foundHub.number;
-    }
-    if (options.dryRun) {
-      console.log(`[dry-run] Hub overview (${hubIssueNum ? `#${hubIssueNum}` : "new"}):`);
-      console.log(hubBody);
-    } else if (hubIssueNum) {
-      execFileSync("gh", ["issue", "edit", String(hubIssueNum), "-R", repo, "--body", hubBody], {
-        encoding: "utf8",
-      });
-      console.log(`Updated visual hub #${hubIssueNum} in ${repo}`);
-    } else {
-      const created = createIssueWithAnchor(
-        repo,
-        manifest.visualStatus.issueTitle || "[Visual Status]",
-        boardLabel,
-        hubBody,
-      );
-      console.log(`Created visual hub #${created.number} in ${repo}`);
-    }
+    syncHubBoard(options, manifest, repo, boardItems, lang, carrier, discussionState);
   }
-
-  const regLabel = manifest.visualStatus.regressionLabel || "visual-regression";
-  const regBody = buildRegressionBody(manifest, repo, boardIssues, lang);
-  let regIssueNum = manifest.visualStatus.regressionIssueNumber;
-  if (!regIssueNum && !options.dryRun) {
-    const regIssues = listLabeledIssues(repo, regLabel);
-    const foundReg = findIssueByAnchor(regIssues, REGRESSION_ANCHOR);
-    if (foundReg) regIssueNum = foundReg.number;
-  }
-  if (options.dryRun) {
-    console.log(`[dry-run] Regression tracker (${regIssueNum ? `#${regIssueNum}` : "new"}):`);
-    console.log(regBody);
-  } else if (regIssueNum) {
-    execFileSync("gh", ["issue", "edit", String(regIssueNum), "-R", repo, "--body", regBody], {
-      encoding: "utf8",
-    });
-    console.log(`Updated visual regression tracker #${regIssueNum} in ${repo}`);
-  } else {
-    const created = createIssueWithAnchor(
-      repo,
-      manifest.visualStatus.regressionIssueTitle || "[Visual Regression]",
-      regLabel,
-      regBody,
-    );
-    console.log(`Created visual regression tracker #${created.number} in ${repo}`);
-  }
+  syncRegressionTracker(options, manifest, repo, boardItems, lang, carrier);
 }
 
 function main() {
@@ -1861,14 +2605,22 @@ function main() {
     if (
       !options.board &&
       !options.issue &&
+      !options.discussion &&
       options.replaceOps.length === 0 &&
       !options.scene &&
       !options.syncHub &&
       !options.syncRegressionIssue &&
-      !options.ciReport
+      !options.ciReport &&
+      !options.migrateIssuesToDiscussions
     ) {
       return;
     }
+  }
+
+  if (options.migrateIssuesToDiscussions) {
+    const manifest = safeLoadManifest(options.manifest);
+    runMigrateIssuesToDiscussions(options, manifest);
+    return;
   }
 
   if (options.ciReport) {
@@ -1877,7 +2629,11 @@ function main() {
     return;
   }
 
-  const manifest = options.issue ? safeLoadManifest(options.manifest) : parseManifest(options.manifest);
+  const manifest =
+    options.issue || options.discussion
+      ? safeLoadManifest(options.manifest)
+      : parseManifest(options.manifest);
+  const carrier = resolveCarrier(options, manifest);
   const platforms =
     options.platforms ||
     (manifest.platforms.length > 0 ? manifest.platforms : ["Windows", "Linux"]);
@@ -1889,24 +2645,34 @@ function main() {
     const lang = detectLanguage(options, target.existingBody || "");
     const previewBlock = buildSceneBlock(options, platforms, lang);
     validateNoDuplicateAssetUrls(previewBlock);
-    const idDisplay = target.issueNumber ? `#${target.issueNumber}` : `new (${makeBoardAnchor(target.id)})`;
-    console.log(`[dry-run] Target board: ${idDisplay} (${target.name})`);
+    const num = target.carrier === "discussion" ? target.discussionNumber : target.issueNumber;
+    const idDisplay = num ? `#${num}` : `new (${makeBoardAnchor(target.id)})`;
+    console.log(`[dry-run] Target board (${target.carrier}): ${idDisplay} (${target.name})`);
     console.log(previewBlock);
     return;
   }
 
   const repo = resolveRepo(options.repo);
+  const discussionState =
+    carrier === "discussion"
+      ? options.dryRun
+        ? fetchDiscussionsState(repo)
+        : ensureDiscussionsEnabled(repo)
+      : null;
   let lastUpdatedBoard = null;
 
   if (hasBoardWrite) {
-    const target = resolveTargetBoard(options, manifest, repo);
+    const target = resolveTargetBoard(options, manifest, repo, discussionState);
     let body = target.existingBody;
-    if (body === null) {
+    if (body === null && target.carrier === "issue") {
       body = execFileSync(
         "gh",
         ["issue", "view", String(target.issueNumber), "-R", repo, "--json", "body", "-q", ".body"],
         { encoding: "utf8" },
       ).replace(/\r\n/g, "\n");
+    }
+    if (body === null) {
+      throw new Error(`Could not load body for ${target.carrier} #${target.discussionNumber || target.issueNumber}`);
     }
 
     const lang = detectLanguage(options, body);
@@ -1939,10 +2705,17 @@ function main() {
     body = ensureBoardAnchor(body, target.id);
     validateNoDuplicateAssetUrls(body);
 
+    const targetNum = target.carrier === "discussion" ? target.discussionNumber : target.issueNumber;
     if (options.dryRun) {
-      const idDisplay = target.issueNumber ? `#${target.issueNumber}` : `new (${makeBoardAnchor(target.id)})`;
-      console.log(`[dry-run] Target board: ${idDisplay} (${target.name})`);
+      const idDisplay = targetNum ? `#${targetNum}` : `new (${makeBoardAnchor(target.id)})`;
+      console.log(`[dry-run] Target board (${target.carrier}): ${idDisplay} (${target.name})`);
       console.log(body);
+    } else if (target.carrier === "discussion") {
+      updateDiscussionBody(target.discussionId, body);
+      const anomalyCount = parseAnomaliesFromBody(body).length;
+      console.log(
+        `Updated visual board discussion #${target.discussionNumber} (${target.id}) in ${repo} [anomalies=${anomalyCount}]`,
+      );
     } else {
       execFileSync("gh", ["issue", "edit", String(target.issueNumber), "-R", repo, "--body", body], {
         encoding: "utf8",
@@ -1952,75 +2725,38 @@ function main() {
         `Updated visual board #${target.issueNumber} (${target.id}) in ${repo} [anomalies=${anomalyCount}]`,
       );
     }
-    lastUpdatedBoard = { number: target.issueNumber, title: target.name, body };
+    lastUpdatedBoard = {
+      number: targetNum,
+      discussionNumber: target.discussionNumber,
+      url: target.url,
+      title: target.name,
+      body,
+    };
   }
 
   if (options.syncHub || options.syncRegressionIssue) {
     const boardLabel = manifest.visualStatus.label || "visual-board";
-    const boardIssues = listLabeledIssues(repo, boardLabel);
+    const boardItems =
+      carrier === "discussion"
+        ? [...discussionState.discussions]
+        : listLabeledIssues(repo, boardLabel);
     if (lastUpdatedBoard && lastUpdatedBoard.number) {
-      const existingIdx = boardIssues.findIndex((i) => i.number === lastUpdatedBoard.number);
+      const existingIdx = boardItems.findIndex((i) => i.number === lastUpdatedBoard.number);
       if (existingIdx !== -1) {
-        boardIssues[existingIdx] = { ...boardIssues[existingIdx], body: lastUpdatedBoard.body };
+        boardItems[existingIdx] = { ...boardItems[existingIdx], body: lastUpdatedBoard.body };
       } else {
-        boardIssues.push(lastUpdatedBoard);
+        boardItems.push(lastUpdatedBoard);
       }
     }
 
-    const lang = options.lang || (boardIssues.some((i) => HAN_RE.test(i.body || "")) ? "zh" : "en");
+    const lang = options.lang || (boardItems.some((i) => HAN_RE.test(i.body || "")) ? "zh" : "en");
 
     if (options.syncHub) {
-      const hubBody = buildHubBody(manifest, repo, boardIssues, lang);
-      let hubIssueNum = manifest.visualStatus.issueNumber;
-      if (!hubIssueNum) {
-        const foundHub = findIssueByAnchor(boardIssues, HUB_ANCHOR);
-        if (foundHub) hubIssueNum = foundHub.number;
-      }
-      if (options.dryRun) {
-        console.log(`[dry-run] Hub overview (${hubIssueNum ? `#${hubIssueNum}` : "new"}):`);
-        console.log(hubBody);
-      } else if (hubIssueNum) {
-        execFileSync("gh", ["issue", "edit", String(hubIssueNum), "-R", repo, "--body", hubBody], {
-          encoding: "utf8",
-        });
-        console.log(`Updated visual hub #${hubIssueNum} in ${repo}`);
-      } else {
-        const created = createIssueWithAnchor(
-          repo,
-          manifest.visualStatus.issueTitle || "[Visual Status]",
-          boardLabel,
-          hubBody,
-        );
-        console.log(`Created visual hub #${created.number} in ${repo}`);
-      }
+      syncHubBoard(options, manifest, repo, boardItems, lang, carrier, discussionState);
     }
 
     if (options.syncRegressionIssue) {
-      const regLabel = manifest.visualStatus.regressionLabel || "visual-regression";
-      const regBody = buildRegressionBody(manifest, repo, boardIssues, lang);
-      let regIssueNum = manifest.visualStatus.regressionIssueNumber;
-      if (!regIssueNum) {
-        const regIssues = listLabeledIssues(repo, regLabel);
-        const foundReg = findIssueByAnchor(regIssues, REGRESSION_ANCHOR);
-        if (foundReg) regIssueNum = foundReg.number;
-      }
-      if (options.dryRun) {
-        console.log(`[dry-run] Regression tracker (${regIssueNum ? `#${regIssueNum}` : "new"}):`);
-        console.log(regBody);
-      } else if (regIssueNum) {
-        execFileSync("gh", ["issue", "edit", String(regIssueNum), "-R", repo, "--body", regBody], {
-          encoding: "utf8",
-        });
-        console.log(`Updated visual regression tracker #${regIssueNum} in ${repo}`);
-      } else {
-        const created = createIssueWithAnchor(
-          repo,
-          manifest.visualStatus.regressionIssueTitle || "[Visual Regression]",
-          regLabel,
-          regBody,
-        );
-        console.log(`Created visual regression tracker #${created.number} in ${repo}`);
-      }
+      syncRegressionTracker(options, manifest, repo, boardItems, lang, carrier);
     }
   }
 }

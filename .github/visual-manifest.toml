@@ -9,10 +9,10 @@
 # 2. 免编译实况视觉采集 CI（`visual-capture-reusable.yml`）：永不从零编译，按显式
 #    `platforms` 列表与模块组成 `platform × board` 二维矩阵消费预编译产物并实拍上墙。
 # 3. 主干实况视觉画廊（`visual-boards`）：采用三级声明结构 `[[visual_boards]]` →
-#    `[[surfaces]]` → `states` / `flows`；模块画廊 Issue 通过正文顶部隐藏锚点
-#    `<!-- visual-board-id: <board_id> -->` 与 `visual-board` 标签幂等自发现或自动建单
-#    （绝不反向写回仓库文件）；异常画面如实覆盖上墙并原地标记告警，汇总至总览目录与
-#    仓库唯一「视觉回归追踪 Issue」。
+#    `[[surfaces]]` → `states` / `flows`；常驻画廊默认承载于 **GitHub Discussions**
+#    （`carrier = "discussion"`），通过正文顶部隐藏锚点 `<!-- visual-board-id: <board_id> -->`
+#    幂等自发现或自动新建（绝不反向写回仓库文件）；异常画面如实覆盖上墙并原地标记告警，
+#    汇总至总览目录与事件驱动自动开关的「视觉回归追踪 Issue」（有异常才开、清零即关）。
 #
 # 省流量媒体红线：
 # - 统一通过 `gh >= v2.107.0 --attach` 直传目标仓原生 `user-attachments`（私有仓严禁上传至公开代理仓）。
