@@ -128,6 +128,7 @@
 1. **禁止业务侧手写裸布局与绕过强类型容器**：设置页必须消费强类型语义容器族（`SettingsPage` / `SettingsSection` / `SettingsCardGroup` / `SettingsCard` / `SettingsExpander`，已移除 `DerefMut`、`settings_group_header` 与 `settings_card_stack` 逃生舱），非设置页分节统一使用 `SectionStack` + `SectionDensity`；禁止在 `.gap(0.0)` 或等距 `col_stretch` 中手拼分节标题与卡片（受 `check_section_spacing_hygiene.py` 与无头 `check_section_spacing` 不变量双重门禁守卫）。
 2. **禁止跳过主题 Token 硬编码颜色**：明暗表面、描边、悬停态、设置卡片分隔线（`Token::SETTINGS_CARD_DIVIDER`）与强调色必须走语义 Token，并核对深色中性控件「Hover 亮、Pressed 暗」与 `AccentButton` 反向契约。
 3. **单向隔离铁律**：`unbound-ui` 内任何设置组件、技能、示例与测试严禁耦合或提及具体下游业务应用名称。
+4. **Fluent `SettingsCard` 分组与分段控件键隔离**：设置页按清晰语义分组使用 Fluent `SettingsCard`；`segmented_card` 各槽位必须使用独立稳定的节点键并与点击事件路由严格匹配，画质/参数切换须**当帧即时同步刷新**状态文案（消除 1 帧滞后），同面板内严禁不同文本/诊断节点复用静态 key。
 
 ## 主题参考文档（按需深读）
 

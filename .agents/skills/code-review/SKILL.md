@@ -65,6 +65,8 @@ issue tracker 的配置应当已经提供给你；如果没有，请提示用户
 - **UI 规范与禁止私自自定义样式核查（硬规范）**：凡 diff 触及 UI 路径（如 `.github/visual-manifest.toml` 的 `ui_paths` 或视图/控件源码），必须对照命中的 `ui-design`（及已启用的框架设计技能如 `unbound-ui-design`）逐项核验，并直接拦截任何未在《控件映射与偏差账本》中获得明确 `🔴` 人工授权却绕过标准控件手绘野生样式的改动。
 - **空心实现 / 假接线核查（`Critical`，Spec 与 UI 轴）**：凡新增壳层组件或骨架原语仅定义、仅做 `pub use` 重导出（掩盖 Rust `dead_code`），或仅读取配置/宽度字段而未真正挂载进主渲染树，一律标 **`Critical`**。大 PR 按 `git diff -w` 抽检核心高频页的实质布局改动。
 - **豁免条件置顶**：对于包含模式或状态豁免的布尔谓词（如 `!= InteractiveMenu`），必须核查豁免守卫位于外层 `&&` 中，防止同级 `||` 分支短路绕过豁免。
+- **音频实时线程锁自由遥测与防伪造红线（`Critical`，Spec 与规范轴）**：音频引擎性能 HUD 必须消费由音频回调线程在 `assert_no_alloc` 约束下经 `TripleBuffer` 发布的真实回调耗时与零分配活跃声部数，严禁使用取模伪耗时或硬编码占位值；并发无撕裂测试应使用 `std::sync::Barrier` 同步读写线程，以消除 Windows 极速调度竞态。
+- **Windows 原子写文件与 `sync_all()` 规范（硬规范）**：在 Windows 平台执行临时文件原子落盘并刷盘时，必须以 `OpenOptions::new().write(true)` 打开句柄后再调用 `sync_all()`，避免只读句柄导致权限或刷盘失败。
 
 ### 4. 并行拉起两个 sub-agent
 

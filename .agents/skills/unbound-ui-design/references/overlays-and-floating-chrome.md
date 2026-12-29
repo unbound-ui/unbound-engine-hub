@@ -130,6 +130,10 @@
 4. **指针空闲自动隐藏（`IdleAutoHideController`，ADR-0100）**：
    - 通过 `FloatingSurfaceDesc::with_idle_auto_hide(...)` 同步 `idle_opacity` 与 `idle_hidden`；
    - 淡出期间不突然释放避让占位（避免兄弟悬浮面跳动）；进入完全隐藏态（`idle_hidden = true`）时不挂载视觉与命中区，实现完全指针穿透；悬停、弹窗激活时自动抑制隐藏，并通过 `next_wake_in` 定时唤醒避免空转高刷。
+5. **自适应视口 Chrome 布局与零重复工具条**：
+   - 启用自定义创作者工具条时，必须隐藏/禁用重复的内置视口工具条，杜绝双条并存或仅靠遮盖隐藏；
+   - 顶部浮动 Chrome 须相对于全局横幅（如更新横幅）底部动态下移并留出净距（如 `16px`），**严禁**写死窗口绝对 Y 坐标导致横幅出现时叠压；
+   - 右侧抽屉/检查器展开时，右上角方向 Gizmo 与右下角比例尺等角标控件须自动左移避让（如保持 `12px` 净空），杜绝裁切遮挡。
 
 ### 3.2 Tooltip 与兄弟滚轮共存不变量（ADR-0060 / ADR-0100 / ADR-0126）
 
@@ -192,3 +196,4 @@
 - [ ] **键盘、焦点与无障碍**：模态与停靠抽屉具备 `FocusTrapLevel::Modal`、焦点归还、显式 `EscapePolicy`、安全 `DefaultActionPolicy` 及背景无障碍裁剪；`CommandPalette` / `Tour` 接入 `OverlayManager` 退栈闭环。
 - [ ] **动效与状态作用域**：声明了正确的 `OverlayMotionKind` 且在 `reduced_motion = true` 下退化为 `0ms` 瞬切；可调尺寸浮层通过 `ResizableSpec` 显式声明 `UiStateScope` 且零框架侧磁盘 I/O。
 - [ ] **对比 Chrome 与设置弹窗红线**：对比舞台模式切换收敛为单枚悬浮 `Segmented`；快捷设置弹窗仅限高频即时项 `<= 8` 项，无与主设置页重复的低频持久化配置堆砌。
+- [ ] **自适应视口 Chrome 与零重复工具条**：启用自定义工具条时已禁用重复内置视口工具条；顶部浮动 Chrome 随全局横幅动态下移留出净距（如 `16px`）且无硬编码绝对 Y；右侧抽屉/检查器展开时角标控件（Gizmo / 比例尺）自动左移避让（如 `12px` 净空）。

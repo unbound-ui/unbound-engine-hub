@@ -99,5 +99,6 @@ python3 .agents/skills/repo-create/scripts/create-repo.py \
 1. 本地核验：`just doctor --fix`（或 `pengj-templates-cli doctor --dir . --fix`，完成钩子激活、工作区链接、共享编译目录及原型/编译基线体检）、`cargo fmt --check`、`pengj-templates-cli gate check`、`pengj-templates-cli gate check-ci-lang`、`pengj-templates-cli check-lang --dir .`，在允许本地编译的环境下跑 `cargo nextest run`。
 2. 远端核验：确认 `main` 分支上的 `gate` 变绿；开源 Rust 仓确认 `release.yml`、`cache-warmer.yml`、`scheduled-full-sweep.yml` 与 `live-desktop.yml` 完整保留（`ci.yml` 默认仅 `workflow_dispatch` 按需兜底）。
 3. 仓库设置与工作区提速核验：确认 GitHub Issues 与合并后自动删除分支已开启、受管标签已创建；`rust-lib-workspace` / `rust-desktop-app` 原型按需完善 `.config/hakari.toml`（`just hakari`）并在 crate 增多时拆分 `.pengj-templates/test-partitions.toml` 的 `[[partition]]`。
+4. 桌面应用安装包与自动发版核验：`rust-desktop-app`（`release_mode = "desktop"`）必须确保 `.pengj-templates/release.toml` 已配置 `[release.installer]`（`enabled = true` 及 `app_id`、`app_name`、`publisher`、`description`），保证每次发版除便携包外自动产出 Windows 安装包（`unbound-installer` Setup `.exe` + 静默安装卸载 E2E）与 Linux `.deb` 安装包，并核对 `auto-release` 已装配。
 
 <!-- PENGJ_TEMPLATE_END -->
